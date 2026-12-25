@@ -50,7 +50,7 @@ from airflow.providers.edge3.models.edge_worker import (
     EdgeWorkerState,
     EdgeWorkerVersionException,
 )
-from airflow.providers.edge3.models.types import EXECUTE_CALLBACK_TAG
+from airflow.providers.edge3.models.types import EXECUTE_CALLBACK_TAG, TEST_CONNECTION_TAG
 from airflow.providers.edge3.worker_api.datamodels import (
     EdgeJobFetched,
     WorkerRegistrationReturn,
@@ -65,7 +65,7 @@ if TYPE_CHECKING:
     from airflow.executors.workloads import ExecuteCallback
 
 if AIRFLOW_V_3_3_PLUS:
-    from airflow.executors.workloads import ExecuteCallback
+    from airflow.executors.workloads import ExecuteCallback, TestConnection as ConnectionTestWorkload
 
 pytest.importorskip("pydantic", minversion="2.0.0")
 pytestmark = [pytest.mark.asyncio]
@@ -106,6 +106,14 @@ MOCK_CALLBACK_COMMAND = {
     "log_path": "test.log",
     "bundle_info": {"name": "test_bundle", "version": "1.0"},
     "type": "ExecuteCallback",
+}
+
+MOCK_TEST_CONNECTION_COMMAND = {
+    "token": "mock",
+    "connection_test_id": "12345678-1234-5678-1234-567812345678",
+    "connection_id": "test_conn",
+    "timeout": 60,
+    "type": "TestConnection",
 }
 
 
@@ -584,6 +592,94 @@ class TestEdgeWorker:
         assert len(worker_with_job.jobs) == 1  # no new job added (was removed at the end...)
         mock_logs_push.assert_not_called()
 
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="TestConnection workload requires Airflow 3.3+")
+    @patch("airflow.providers.edge3.cli.worker.jobs_fetch", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.EdgeWorker._launch_job", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.jobs_set_state", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.EdgeWorker._push_logs_in_chunks", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.logs_push", autospec=True)
+    @patch.object(Job, "is_running", property(lambda _: False))
+    @patch.object(Job, "is_success", property(lambda _: True))
+    @pytest.mark.asyncio
+    async def test_fetch_and_run_job_test_connection_has_no_log_path(
+        self,
+        mock_logs_push,
+        mock_push_log_chunks,
+        mock_jobs_set_state,
+        mock_launch_job,
+        mock_jobs_fetch,
+        tmp_path: Path,
+        worker_with_job: EdgeWorker,
+    ):
+        connection_test_id = str(MOCK_TEST_CONNECTION_COMMAND["connection_test_id"])
+        edge_job = EdgeJobFetched(
+            dag_id=TEST_CONNECTION_TAG,
+            task_id=connection_test_id,
+            run_id=f"{TEST_CONNECTION_TAG}-{connection_test_id}",
+            map_index=-1,
+            try_number=0,
+            concurrency_slots=1,
+            command=MOCK_TEST_CONNECTION_COMMAND,  # type: ignore[arg-type]
+        )
+        mock_jobs_fetch.side_effect = [edge_job, None]
+        mock_launch_job.return_value = Job(edge_job, _MockProcess(), tmp_path / "mock.log")
+        worker_with_job.concurrency = 1
+
+        await worker_with_job.fetch_and_run_job()
+
+        assert isinstance(edge_job.command, ConnectionTestWorkload)
+        mock_launch_job.assert_called_once_with(
+            worker_with_job,
+            edge_job,
+            edge_job.command,
+            Path(worker_with_job.base_log_folder, f"{TEST_CONNECTION_TAG}/{connection_test_id}.log"),
+        )
+        assert mock_jobs_set_state.call_args_list == [
+            call(edge_job.key, TaskInstanceState.RUNNING, task_instance_id=None),
+            call(edge_job.key, TaskInstanceState.SUCCESS, task_instance_id=None),
+        ]
+        mock_logs_push.assert_not_called()
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="TestConnection workload requires Airflow 3.3+")
+    @patch("airflow.providers.edge3.cli.worker.jobs_fetch", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.EdgeWorker._launch_job", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.jobs_set_state", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.EdgeWorker._push_logs_in_chunks", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.logs_push", autospec=True)
+    @patch.object(Job, "is_running", property(lambda _: False))
+    @patch.object(Job, "is_success", property(lambda _: False))
+    @pytest.mark.asyncio
+    async def test_fetch_and_run_job_test_connection_failure_does_not_push_logs(
+        self,
+        mock_logs_push,
+        mock_push_log_chunks,
+        mock_jobs_set_state,
+        mock_launch_job,
+        mock_jobs_fetch,
+        tmp_path: Path,
+        worker_with_job: EdgeWorker,
+    ):
+        connection_test_id = str(MOCK_TEST_CONNECTION_COMMAND["connection_test_id"])
+        edge_job = EdgeJobFetched(
+            dag_id=TEST_CONNECTION_TAG,
+            task_id=connection_test_id,
+            run_id=f"{TEST_CONNECTION_TAG}-{connection_test_id}",
+            map_index=-1,
+            try_number=0,
+            concurrency_slots=1,
+            command=MOCK_TEST_CONNECTION_COMMAND,  # type: ignore[arg-type]
+        )
+        mock_jobs_fetch.side_effect = [edge_job, None]
+        mock_launch_job.return_value = Job(edge_job, _MockProcess(returncode=1), tmp_path / "mock.log")
+        worker_with_job.concurrency = 1
+
+        await worker_with_job.fetch_and_run_job()
+
+        mock_logs_push.assert_not_called()
+        assert mock_jobs_set_state.call_args_list[-1] == call(
+            edge_job.key, TaskInstanceState.FAILED, task_instance_id=None
+        )
+
     @patch("airflow.providers.edge3.cli.worker.jobs_fetch")
     @patch("airflow.providers.edge3.cli.worker.jobs_set_state", autospec=True)
     @patch("airflow.providers.edge3.cli.worker.EdgeWorker._push_logs_in_chunks")
@@ -753,18 +849,76 @@ class TestEdgeWorker:
         assert launched_job not in worker_with_job.jobs
         assert not stderr_file_path.exists()
 
+    @pytest.mark.parametrize(
+        ("returncode", "expected_state", "expected_pushes"),
+        [
+            pytest.param(0, TaskInstanceState.SUCCESS, 1, id="success"),
+            pytest.param(1, TaskInstanceState.FAILED, 2, id="failure"),
+        ],
+    )
+    @patch("airflow.providers.edge3.cli.worker.jobs_fetch", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.jobs_set_state", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.logs_push", autospec=True)
+    @pytest.mark.asyncio
+    async def test_fetch_and_run_job_reports_state_when_log_push_fails(
+        self,
+        mock_logs_push,
+        mock_jobs_set_state,
+        mock_jobs_fetch,
+        returncode: int,
+        expected_state: TaskInstanceState,
+        expected_pushes: int,
+        tmp_path: Path,
+        worker_with_job: EdgeWorker,
+    ):
+        mock_logs_push.side_effect = ClientResponseError(
+            request_info=RequestInfo(url=URL("mock.com"), method="POST", headers=None),  # type:ignore[arg-type]
+            message="Internal Server Error",
+            status=500,
+            history=(),
+        )
+        edge_job = EdgeJobFetched(
+            dag_id="test",
+            task_id="test",
+            run_id="test",
+            map_index=-1,
+            try_number=1,
+            concurrency_slots=1,
+            command=MOCK_COMMAND,  # type: ignore[arg-type]
+        )
+        mock_jobs_fetch.return_value = edge_job
+        worker_with_job.concurrency = 1
+        worker_with_job.push_logs = True
+        logfile = tmp_path / "mock.log"
+        logfile.write_text("some log content")
+        launched_job = Job(edge_job, _MockProcess(returncode=returncode), logfile)
+
+        with patch.object(worker_with_job, "_launch_job", return_value=launched_job):
+            await worker_with_job.fetch_and_run_job()
+
+        assert mock_logs_push.call_count == expected_pushes
+        assert mock_jobs_set_state.call_args_list == [
+            call(edge_job.key, TaskInstanceState.RUNNING, task_instance_id=None),
+            call(edge_job.key, expected_state, task_instance_id=None),
+        ]
+        assert launched_job not in worker_with_job.jobs
+
     @time_machine.travel(datetime.now(), tick=False)
     @patch("airflow.providers.edge3.cli.worker.logs_push")
     @pytest.mark.asyncio
     async def test_push_logs_in_chunks(self, mock_logs_push, worker_with_job: EdgeWorker):
         job = EdgeWorker.jobs[0]
+        job.edge_job.task_instance_id = uuid4()
         await anyio.Path(job.logfile).write_text("some log content")
         with conf_vars({("edge", "api_url"): "https://invalid-api-test-endpoint"}):
             await worker_with_job._push_logs_in_chunks(job)
 
         assert len(EdgeWorker.jobs) == 1
         mock_logs_push.assert_called_once_with(
-            task=job.edge_job.key, log_chunk_time=timezone.utcnow(), log_chunk_data="some log content"
+            task=job.edge_job.key,
+            log_chunk_time=timezone.utcnow(),
+            log_chunk_data="some log content",
+            task_instance_id=job.edge_job.task_instance_id,
         )
 
     @time_machine.travel(datetime.now(), tick=False)
@@ -780,7 +934,10 @@ class TestEdgeWorker:
             await worker_with_job._push_logs_in_chunks(job)
         assert len(EdgeWorker.jobs) == 1
         mock_logs_push.assert_called_once_with(
-            task=job.edge_job.key, log_chunk_time=timezone.utcnow(), log_chunk_data="world"
+            task=job.edge_job.key,
+            log_chunk_time=timezone.utcnow(),
+            log_chunk_data="world",
+            task_instance_id=job.edge_job.task_instance_id,
         )
 
     @time_machine.travel(datetime.now(), tick=False)
@@ -798,16 +955,28 @@ class TestEdgeWorker:
         calls = mock_logs_push.call_args_list
         assert len(calls) == 4
         assert calls[0] == call(
-            task=job.edge_job.key, log_chunk_time=timezone.utcnow(), log_chunk_data="log1"
+            task=job.edge_job.key,
+            log_chunk_time=timezone.utcnow(),
+            log_chunk_data="log1",
+            task_instance_id=job.edge_job.task_instance_id,
         )
         assert calls[1] == call(
-            task=job.edge_job.key, log_chunk_time=timezone.utcnow(), log_chunk_data="log2"
+            task=job.edge_job.key,
+            log_chunk_time=timezone.utcnow(),
+            log_chunk_data="log2",
+            task_instance_id=job.edge_job.task_instance_id,
         )
         assert calls[2] == call(
-            task=job.edge_job.key, log_chunk_time=timezone.utcnow(), log_chunk_data="\\xfc"
+            task=job.edge_job.key,
+            log_chunk_time=timezone.utcnow(),
+            log_chunk_data="\\xfc",
+            task_instance_id=job.edge_job.task_instance_id,
         )
         assert calls[3] == call(
-            task=job.edge_job.key, log_chunk_time=timezone.utcnow(), log_chunk_data="log3"
+            task=job.edge_job.key,
+            log_chunk_time=timezone.utcnow(),
+            log_chunk_data="log3",
+            task_instance_id=job.edge_job.task_instance_id,
         )
 
     @patch("airflow.providers.edge3.cli.worker.logger")
@@ -1335,3 +1504,22 @@ class TestEdgeJobFetchedSerialization:
         assert deserialized.dag_id == EXECUTE_CALLBACK_TAG
         assert deserialized.command.type == EXECUTE_CALLBACK_TAG
         assert isinstance(deserialized.command, ExecuteCallback)
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="TestConnection workload requires Airflow 3.3+")
+    def test_serialize_with_test_connection(self):
+        connection_test_id = MOCK_TEST_CONNECTION_COMMAND["connection_test_id"]
+        fetched = EdgeJobFetched(
+            dag_id=TEST_CONNECTION_TAG,
+            task_id=connection_test_id,
+            run_id=f"{TEST_CONNECTION_TAG}-{connection_test_id}",
+            map_index=-1,
+            try_number=0,
+            concurrency_slots=1,
+            command=MOCK_TEST_CONNECTION_COMMAND,  # type: ignore[arg-type]
+        )
+        serialized = fetched.model_dump_json()
+        deserialized = EdgeJobFetched(**json.loads(serialized))
+
+        assert deserialized.dag_id == TEST_CONNECTION_TAG
+        assert deserialized.command.type == TEST_CONNECTION_TAG
+        assert isinstance(deserialized.command, ConnectionTestWorkload)

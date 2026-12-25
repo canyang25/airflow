@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import base64
 from unittest import mock
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 import pytest
 
@@ -30,6 +30,7 @@ from airflow.providers.amazon.aws.operators.lambda_function import (
 )
 from airflow.providers.common.compat.sdk import TaskDeferred
 
+from unit.amazon.aws.utils.test_deferral import expect_deferral_warning
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
 FUNCTION_NAME = "function_name"
@@ -69,7 +70,7 @@ class TestLambdaCreateFunctionOperator:
         assert op.verify == "/spam/egg.pem"
         assert op.botocore_config == {"baz": "qux"}
 
-    @mock.patch.object(LambdaHook, "create_lambda")
+    @mock.patch.object(LambdaHook, "create_lambda", autospec=True)
     @mock.patch.object(LambdaHook, "conn")
     def test_create_lambda_without_wait_for_completion(self, mock_hook_conn, mock_hook_create_lambda):
         operator = LambdaCreateFunctionOperator(
@@ -85,7 +86,7 @@ class TestLambdaCreateFunctionOperator:
         mock_hook_create_lambda.assert_called_once()
         mock_hook_conn.get_waiter.assert_not_called()
 
-    @mock.patch.object(LambdaHook, "create_lambda")
+    @mock.patch.object(LambdaHook, "create_lambda", autospec=True)
     @mock.patch.object(LambdaHook, "conn")
     @pytest.mark.parametrize(
         "op_kwargs",
@@ -114,8 +115,9 @@ class TestLambdaCreateFunctionOperator:
         mock_hook_create_lambda.assert_called_once()
         mock_hook_conn.get_waiter.assert_called_once_with("function_active_v2")
 
-    @mock.patch.object(LambdaHook, "create_lambda")
-    def test_create_lambda_deferrable(self, _):
+    @pytest.mark.parametrize("wait_for_completion", [True, False])
+    @mock.patch.object(LambdaHook, "create_lambda", autospec=True)
+    def test_create_lambda_deferrable(self, _, wait_for_completion):
         operator = LambdaCreateFunctionOperator(
             task_id="task_test",
             function_name=FUNCTION_NAME,
@@ -123,12 +125,16 @@ class TestLambdaCreateFunctionOperator:
             code={
                 "ImageUri": IMAGE_URI,
             },
+            wait_for_completion=wait_for_completion,
             deferrable=True,
         )
-        with pytest.raises(TaskDeferred):
+        with (
+            expect_deferral_warning(deferrable=True, wait_for_completion=wait_for_completion),
+            pytest.raises(TaskDeferred),
+        ):
             operator.execute(None)
 
-    @mock.patch.object(LambdaHook, "create_lambda")
+    @mock.patch.object(LambdaHook, "create_lambda", autospec=True)
     @mock.patch.object(LambdaHook, "conn")
     @pytest.mark.parametrize(
         "config",
@@ -197,7 +203,7 @@ class TestLambdaInvokeFunctionOperator:
         assert lambda_operator.verify == "/spam/egg.pem"
         assert lambda_operator.botocore_config == {"baz": "qux"}
 
-    @mock.patch.object(LambdaHook, "invoke_lambda")
+    @mock.patch.object(LambdaHook, "invoke_lambda", autospec=True)
     @mock.patch.object(LambdaHook, "conn")
     @pytest.mark.parametrize(
         "keep_empty_log_lines", [pytest.param(True, id="keep"), pytest.param(False, id="truncate")]
@@ -248,6 +254,7 @@ class TestLambdaInvokeFunctionOperator:
 
         assert value == "data was read"
         mock_invoke.assert_called_once_with(
+            ANY,
             function_name="a",
             invocation_type="b",
             log_type="c",

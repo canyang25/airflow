@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -35,9 +36,13 @@ from airflow.providers.amazon.aws.triggers.emr import (
     EmrServerlessStartApplicationTrigger,
     EmrServerlessStartJobTrigger,
     EmrServerlessStopApplicationTrigger,
+    EmrServerlessStopSessionTrigger,
     EmrStepSensorTrigger,
     EmrTerminateJobFlowTrigger,
 )
+from airflow.utils.state import TaskInstanceState
+
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
 
 
 class TestEmrAddStepsTrigger:
@@ -438,8 +443,28 @@ class TestEmrServerlessStartJobTrigger:
         assert kwargs["cancel_on_kill"] is False
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.triggers.emr.async_wait")
-    @mock.patch("airflow.providers.amazon.aws.triggers.emr.EmrServerlessStartJobTrigger.safe_to_cancel")
+    @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="The task state is read through the task SDK")
+    @pytest.mark.parametrize(
+        ("map_index", "state_key"), [(-1, "test_task"), (3, "test_task_3")], ids=["unmapped", "mapped"]
+    )
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states", autospec=True)
+    async def test_get_task_state_uses_map_index_key(self, mock_get_task_states, map_index, state_key):
+        """The execution API keys a mapped task instance as ``<task_id>_<map_index>``."""
+        trigger = EmrServerlessStartJobTrigger(
+            application_id="test_app", job_id="test_job", waiter_delay=30, waiter_max_attempts=60
+        )
+        trigger.task_instance = SimpleNamespace(
+            dag_id="test_dag", task_id="test_task", run_id="test_run", map_index=map_index
+        )
+        mock_get_task_states.return_value = {"test_run": {state_key: TaskInstanceState.DEFERRED}}
+
+        assert await trigger.get_task_state() == TaskInstanceState.DEFERRED
+
+    @pytest.mark.asyncio
+    @mock.patch("airflow.providers.amazon.aws.triggers.emr.async_wait", autospec=True)
+    @mock.patch(
+        "airflow.providers.amazon.aws.triggers.emr.EmrServerlessStartJobTrigger.safe_to_cancel", autospec=True
+    )
     async def test_emr_serverless_trigger_cancellation(self, mock_safe_to_cancel, mock_async_wait):
         """
         Test that EmrServerlessStartJobTrigger cancels the job when task is killed
@@ -475,8 +500,10 @@ class TestEmrServerlessStartJobTrigger:
         mock_hook.conn.cancel_job_run.assert_called_once_with(applicationId="test_app", jobRunId="test_job")
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.triggers.emr.async_wait")
-    @mock.patch("airflow.providers.amazon.aws.triggers.emr.EmrServerlessStartJobTrigger.safe_to_cancel")
+    @mock.patch("airflow.providers.amazon.aws.triggers.emr.async_wait", autospec=True)
+    @mock.patch(
+        "airflow.providers.amazon.aws.triggers.emr.EmrServerlessStartJobTrigger.safe_to_cancel", autospec=True
+    )
     async def test_emr_serverless_trigger_no_cancellation_when_unsafe(
         self, mock_safe_to_cancel, mock_async_wait
     ):
@@ -513,8 +540,10 @@ class TestEmrServerlessStartJobTrigger:
         mock_hook.conn.cancel_job_run.assert_not_called()
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.triggers.emr.async_wait")
-    @mock.patch("airflow.providers.amazon.aws.triggers.emr.EmrServerlessStartJobTrigger.safe_to_cancel")
+    @mock.patch("airflow.providers.amazon.aws.triggers.emr.async_wait", autospec=True)
+    @mock.patch(
+        "airflow.providers.amazon.aws.triggers.emr.EmrServerlessStartJobTrigger.safe_to_cancel", autospec=True
+    )
     async def test_emr_serverless_trigger_no_cancellation_when_disabled(
         self, mock_safe_to_cancel, mock_async_wait
     ):
@@ -702,7 +731,68 @@ class TestEmrServerlessSessionTrigger:
             botocore_config={"retries": {"max_attempts": 7}},
         )
 
-        with mock.patch.object(EmrServerlessSessionTrigger, "aws_hook_class") as hook_class:
+        with mock.patch.object(EmrServerlessSessionTrigger, "aws_hook_class", autospec=True) as hook_class:
+            hook = trigger.hook()
+
+        assert hook is hook_class.return_value
+        hook_class.assert_called_once_with(
+            aws_conn_id="test_conn",
+            region_name="eu-west-1",
+            verify="/path/to/ca.pem",
+            config={"retries": {"max_attempts": 7}},
+        )
+
+
+class TestEmrServerlessStopSessionTrigger:
+    def test_serialization(self):
+        trigger = EmrServerlessStopSessionTrigger(
+            application_id="test_application_id",
+            session_id="test_session_id",
+            waiter_delay=10,
+            waiter_max_attempts=60,
+            aws_conn_id="aws_default",
+        )
+        classpath, kwargs = trigger.serialize()
+        assert classpath == "airflow.providers.amazon.aws.triggers.emr.EmrServerlessStopSessionTrigger"
+        assert kwargs == {
+            "application_id": "test_application_id",
+            "session_id": "test_session_id",
+            "waiter_delay": 10,
+            "waiter_max_attempts": 60,
+            "aws_conn_id": "aws_default",
+        }
+
+    def test_serialization_with_hook_configuration(self):
+        trigger = EmrServerlessStopSessionTrigger(
+            application_id="test_application_id",
+            session_id="test_session_id",
+            region_name="eu-west-1",
+            verify="/path/to/ca.pem",
+            botocore_config={"retries": {"max_attempts": 7}},
+        )
+
+        _, kwargs = trigger.serialize()
+
+        assert kwargs["region_name"] == "eu-west-1"
+        assert kwargs["verify"] == "/path/to/ca.pem"
+        assert kwargs["botocore_config"] == {"retries": {"max_attempts": 7}}
+
+    def test_hook_class(self):
+        assert EmrServerlessStopSessionTrigger.aws_hook_class is EmrServerlessHook
+
+    def test_hook_receives_configuration(self):
+        trigger = EmrServerlessStopSessionTrigger(
+            application_id="test_application_id",
+            session_id="test_session_id",
+            aws_conn_id="test_conn",
+            region_name="eu-west-1",
+            verify="/path/to/ca.pem",
+            botocore_config={"retries": {"max_attempts": 7}},
+        )
+
+        with mock.patch.object(
+            EmrServerlessStopSessionTrigger, "aws_hook_class", autospec=True
+        ) as hook_class:
             hook = trigger.hook()
 
         assert hook is hook_class.return_value

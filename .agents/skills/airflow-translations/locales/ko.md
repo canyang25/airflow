@@ -13,39 +13,51 @@ Use wording already established in existing `ko` locale files first. If a term h
 
 ```json
 "lastDagRun_one": "Last Dag Run",
-"deleteConnection_other": "Delete {{count}} connections"
+"deleteConnection_other": "Delete {{count, number}} connections"
 ```
 
 **Correct** — natural Korean UI wording:
 
 ```json
 "lastDagRun_one": "마지막 Dag 실행",
-"deleteConnection_other": "커넥션 {{count}}개 삭제"
+"deleteConnection_other": "커넥션 {{count, number}}개 삭제"
 ```
 
 **Incorrect** — overly literal or awkward:
 
 ```json
 "lastDagRun_one": "마지막 Dag 런",
-"deleteConnection_other": "{{count}} 연결들을 삭제"
+"deleteConnection_other": "{{count, number}} 연결들을 삭제"
 ```
 
 ## Plural Forms
 
-Korean often uses the same wording for singular and plural. Follow established usage in existing `ko` locale files first. If an existing key pair already distinguishes `_one` and `_other`, keep that distinction. If no established wording exists, use the same translation for both.
+Korean resolves every count to `_other`, including 1, so an `_other` string is also shown for a single item. Use the same wording for `_one` and `_other`.
+
+Avoid excessive use of the plural suffix `들`. Do not add it in `_other` keys or menu labels, or where a count or words such as `다음`, `선택된` and `모든` already show the plural. Keep it only where the sentence would otherwise read as a single item.
 
 **English source:**
 
 ```json
-"taskCount_one": "{{count}} Task",
-"taskCount_other": "{{count}} Tasks"
+"taskCount_one": "{{count, number}} Task",
+"taskCount_other": "{{count, number}} Tasks",
+"firstConfirmMessage_other": "You are about to delete the following connections:",
+"drainDescription": "… The Dag pauses again once all unfinished runs finish."
 ```
 
-**Correct** — identical for both when no established distinction exists:
+**Correct** — same wording for both, `들` only where it is needed:
 
 ```json
-"taskCount_one": "{{count}}개 작업",
-"taskCount_other": "{{count}}개 작업"
+"taskCount_one": "{{count, number}}개 작업",
+"taskCount_other": "{{count, number}}개 작업",
+"firstConfirmMessage_other": "다음 커넥션을 삭제하려고 합니다:",
+"drainDescription": "… 이 실행들이 모두 끝나면 Dag가 다시 일시 중지됩니다."
+```
+
+**Incorrect** — `들` is shown even when only one item is selected:
+
+```json
+"firstConfirmMessage_other": "다음 커넥션들을 삭제하려고 합니다:"
 ```
 
 ## Counters and Spacing
@@ -53,12 +65,12 @@ Korean often uses the same wording for singular and plural. Follow established u
 Use counters consistent with existing `ko` locale usage and keep spacing readable:
 
 - Insert a single space between Korean and adjacent English technical terms where needed (`Dag 실행`, `커넥션 ID`).
-- Do not insert a space between numbers/placeholders and counters such as `개` (for example, `{{count}}개`).
+- Do not insert a space between numbers/placeholders and counters such as `개` (for example, `{{count, number}}개`).
 
 ```json
-"deleteConnection_other": "커넥션 {{count}}개 삭제",
-"taskCount_one": "{{count}}개 작업",
-"taskCount_other": "{{count}}개 작업",
+"deleteConnection_other": "커넥션 {{count, number}}개 삭제",
+"taskCount_one": "{{count, number}}개 작업",
+"taskCount_other": "{{count, number}}개 작업",
 "lastDagRun_one": "마지막 Dag 실행",
 "connectionId": "커넥션 ID"
 ```
@@ -71,14 +83,14 @@ Preserve all `{{variable}}` placeholders exactly. Attach Korean particles outsid
 
 ```json
 "confirmation": "Are you sure you want to delete {{resourceName}}? This action cannot be undone.",
-"description": "{{count}} {{resourceName}} have been successfully deleted. Keys: {{keys}}"
+"description": "{{count, number}} {{resourceName}} have been successfully deleted. Keys: {{keys}}"
 ```
 
 **Correct** — placeholders preserved and particles outside:
 
 ```json
 "confirmation": "{{resourceName}}을(를) 삭제하시겠습니까? 이 작업은 되돌릴 수 없습니다.",
-"description": "{{count}}개 {{resourceName}}이(가) 성공적으로 삭제되었습니다. 키: {{keys}}"
+"description": "{{count, number}}개 {{resourceName}}이(가) 성공적으로 삭제되었습니다. 키: {{keys}}"
 ```
 
 **Incorrect** — variable names translated:
@@ -86,6 +98,24 @@ Preserve all `{{variable}}` placeholders exactly. Attach Korean particles outsid
 ```json
 "confirmation": "{{리소스이름}}을(를) 삭제하시겠습니까? 이 작업은 되돌릴 수 없습니다.",
 "description": "{{개수}}개 {{리소스이름}}이(가) 성공적으로 삭제되었습니다. 키: {{키들}}"
+```
+
+### Particles after `Dag`
+
+`Dag` stays in Latin letters, so the particle after it depends on how readers pronounce it. The Korean Airflow user group settled on "대그" ([vote](https://discourse.airflow-kr.org/t/dag-vs-9-23/629)), so use the vowel-final particles `가`, `는`, `를`, `와`, and `로`. Paired forms such as `을(를)` are only for placeholders, whose value is not known in advance.
+
+**Correct**
+
+```json
+"description": "Dag가 곧 재구문 분석될 예정입니다.",
+"selectDescription": "이 Dag를 특정 날짜 범위에 대해 실행합니다."
+```
+
+**Incorrect** (consonant-final reading or a paired form)
+
+```json
+"description": "Dag이(가) 곧 재구문 분석될 예정입니다.",
+"selectDescription": "이 Dag을 특정 날짜 범위에 대해 실행합니다."
 ```
 
 ## Tone and UI Voice

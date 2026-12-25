@@ -40,6 +40,19 @@ class InvalidCustomStatsd:
 
 class TestStats:
     @pytest.mark.parametrize(
+        ("metrics_config", "expected"),
+        [
+            pytest.param({}, False, id="disabled"),
+            pytest.param({("metrics", "statsd_on"): "True"}, True, id="statsd"),
+            pytest.param({("metrics", "statsd_datadog_enabled"): "True"}, True, id="datadog"),
+            pytest.param({("metrics", "otel_on"): "True"}, True, id="otel"),
+        ],
+    )
+    def test_is_metrics_enabled(self, metrics_config, expected):
+        with conf_vars(metrics_config):
+            assert stats_utils.is_metrics_enabled() is expected
+
+    @pytest.mark.parametrize(
         ("extra_conf", "expected_message"),
         [
             (
@@ -112,3 +125,48 @@ class TestDogStats:
             assert isinstance(backend.dogstatsd, DogStatsd)
             assert not hasattr(backend, "statsd")
         importlib.reload(airflow.observability.stats)
+
+
+class TestPluginStatsUseInitializedSdkBackend:
+    """Plugin Stats imports the Task SDK copy, which core process startup does not initialize."""
+
+    def setup_method(self):
+        self._reset_sdk_stats()
+
+    def teardown_method(self):
+        self._reset_sdk_stats()
+
+    @staticmethod
+    def _reset_sdk_stats():
+        import airflow.sdk._shared.observability.metrics.stats as sdk_stats_mod
+
+        sdk_stats_mod._factory = None
+        sdk_stats_mod._backend = None
+
+    def test_sdk_stats_self_configures_when_only_core_stats_was_initialized(self):
+        """A plugin gauge must use the configured backend even if only core Stats was initialized."""
+        import airflow.sdk._shared.observability.metrics.stats as sdk_stats_mod
+        from airflow.sdk._shared.observability.metrics.base_stats_logger import NoStatsLogger
+        from airflow.sdk.observability.stats import Stats
+
+        with conf_vars({("metrics", "statsd_on"): "True"}):
+            airflow.observability.stats.initialize(
+                factory=stats_utils.get_stats_factory(), export_legacy_names=True
+            )
+            assert sdk_stats_mod._factory is None
+
+            Stats.gauge("plugin.custom.metric", 1)
+
+            assert sdk_stats_mod._factory is not None
+            assert not isinstance(sdk_stats_mod._get_backend(), NoStatsLogger)
+
+    def test_explicit_sdk_initialize_is_not_replaced_on_first_use(self):
+        """An explicit Task SDK initialize() call must keep the factory the caller provided."""
+        import airflow.sdk._shared.observability.metrics.stats as sdk_stats_mod
+        from airflow.sdk._shared.observability.metrics.base_stats_logger import NoStatsLogger
+        from airflow.sdk.observability.stats import Stats
+
+        Stats.initialize(factory=NoStatsLogger, export_legacy_names=True)
+        Stats.gauge("plugin.custom.metric", 1)
+
+        assert sdk_stats_mod._factory is NoStatsLogger
