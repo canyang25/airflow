@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import math
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock, patch
@@ -29,6 +30,7 @@ from airflow.models.dag import DagModel
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import CachedDBDagBag, DBDagBag, _CacheEntry
 from airflow.models.dagbundle import DagBundleModel
+from airflow.models.dagrun import DagRun
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk import DAG
@@ -36,6 +38,7 @@ from airflow.serialization.serialized_objects import LazyDeserializedDAG, Serial
 from airflow.utils.session import create_session
 
 from tests_common.test_utils import db
+from tests_common.test_utils.config import conf_vars
 
 pytestmark = pytest.mark.db_test
 
@@ -203,6 +206,86 @@ class TestDBDagBag:
 
         assert result is None
 
+    @patch.object(SerializedDagModel, "get", autospec=True)
+    def test_get_latest_version_of_dag_reuses_cache_when_hash_matches(self, mock_get):
+        """A second latest-Dag lookup reuses the cached object when version and hash match."""
+        mock_dag = MagicMock(spec=SerializedDAG)
+        mock_serdag = MagicMock(spec=SerializedDagModel)
+        mock_serdag.dag = mock_dag
+        mock_serdag.dag_version_id = "v1"
+        mock_serdag.dag_hash = "hash1"
+        mock_get.return_value = mock_serdag
+
+        first = self.db_dag_bag.get_latest_version_of_dag("dag", session=self.session)
+        with patch.object(self.db_dag_bag, "_read_dag", autospec=True) as mock_read:
+            second = self.db_dag_bag.get_latest_version_of_dag("dag", session=self.session)
+
+        assert first is mock_dag
+        assert second is mock_dag
+        mock_read.assert_not_called()
+        assert self.db_dag_bag._dags["v1"].last_validated > 0.0
+
+    @patch.object(SerializedDagModel, "get", autospec=True)
+    def test_get_latest_version_of_dag_reloads_when_hash_changes(self, mock_get):
+        """A latest-Dag lookup reloads when the same version ID was rewritten in place."""
+        stale_dag = MagicMock(spec=SerializedDAG)
+        fresh_dag = MagicMock(spec=SerializedDAG)
+        mock_serdag = MagicMock(spec=SerializedDagModel)
+        mock_serdag.dag = stale_dag
+        mock_serdag.dag_version_id = "v1"
+        mock_serdag.dag_hash = "old_hash"
+        mock_get.return_value = mock_serdag
+
+        assert self.db_dag_bag.get_latest_version_of_dag("dag", session=self.session) is stale_dag
+
+        mock_serdag.dag = fresh_dag
+        mock_serdag.dag_hash = "new_hash"
+
+        result = self.db_dag_bag.get_latest_version_of_dag("dag", session=self.session)
+
+        assert result is fresh_dag
+        entry = self.db_dag_bag._dags["v1"]
+        assert (entry.dag, entry.dag_hash) == (fresh_dag, "new_hash")
+
+    @patch.object(SerializedDagModel, "get", autospec=True)
+    def test_get_latest_version_of_dag_returns_none_when_missing(self, mock_get):
+        """It should return None if the Dag has no serialized latest row."""
+        mock_get.return_value = None
+
+        result = self.db_dag_bag.get_latest_version_of_dag("missing", session=self.session)
+
+        assert result is None
+
+    @pytest.mark.parametrize(
+        ("bundle_version", "created_dag_version_id", "expected_version_id"),
+        [
+            pytest.param(None, "created", "latest", id="unversioned"),
+            pytest.param("1.0", None, "latest", id="created-version-deleted"),
+            pytest.param("1.0", "created", "created", id="versioned"),
+        ],
+    )
+    @patch.object(DBDagBag, "_get_dag", autospec=True)
+    @patch.object(DagVersion, "get_latest_version", autospec=True)
+    def test_get_dag_for_run_uses_given_latest_version_id(
+        self,
+        mock_get_latest_version,
+        mock_get_dag,
+        bundle_version,
+        created_dag_version_id,
+        expected_version_id,
+    ):
+        dag_run = MagicMock(
+            spec=DagRun, bundle_version=bundle_version, created_dag_version_id=created_dag_version_id
+        )
+
+        result = self.db_dag_bag.get_dag_for_run(dag_run, session=self.session, latest_version_id="latest")
+
+        assert result is mock_get_dag.return_value
+        mock_get_dag.assert_called_once_with(
+            self.db_dag_bag, version_id=expected_version_id, session=self.session
+        )
+        mock_get_latest_version.assert_not_called()
+
     def test_get_dag_reflects_in_place_version_update_end_to_end(self):
         """End-to-end regression: an in-place version update must be re-read, not served stale.
 
@@ -263,6 +346,43 @@ class TestDBDagBag:
         db.clear_db_serialized_dags()
         db.clear_db_dag_bundles()
 
+    def test_get_latest_version_of_dag_reuses_cached_deserialization_end_to_end(self):
+        """A second latest-Dag lookup must not deserialize the same version and hash again."""
+        dag_id = "latest_cache_dag"
+        bundle_name = "testing"
+        db.clear_db_dags()
+        db.clear_db_serialized_dags()
+        db.clear_db_dag_bundles()
+
+        with DAG(dag_id, schedule=None) as dag:
+            EmptyOperator(task_id="a")
+        lazy_dag = LazyDeserializedDAG.from_dag(dag)
+        dag_bag = DBDagBag()
+
+        with create_session() as session:
+            session.add(DagBundleModel(name=bundle_name))
+            session.flush()
+            session.add(DagModel(dag_id=dag_id, bundle_name=bundle_name))
+            session.flush()
+            SerializedDagModel.write_dag(lazy_dag, bundle_name=bundle_name, session=session)
+            session.commit()
+
+        with create_session() as session:
+            first = dag_bag.get_latest_version_of_dag(dag_id, session=session)
+        with (
+            create_session() as session,
+            patch.object(dag_bag, "_read_dag", autospec=True) as mock_read,
+        ):
+            second = dag_bag.get_latest_version_of_dag(dag_id, session=session)
+
+        assert first is not None
+        assert second is first
+        mock_read.assert_not_called()
+
+        db.clear_db_dags()
+        db.clear_db_serialized_dags()
+        db.clear_db_dag_bundles()
+
 
 class TestDBDagBagCache:
     """Tests for plain and configured DBDagBag caching behavior."""
@@ -315,6 +435,61 @@ class TestDBDagBagCache:
         from airflow.api_fastapi.common.dagbag import create_dag_bag
 
         assert create_dag_bag()._stats_prefix == "api_server.dag_bag"
+
+    @pytest.mark.parametrize(
+        ("cache_size", "cache_ttl", "expected_bag_type", "expected_cache_type", "expected_maxsize"),
+        [
+            pytest.param(None, None, CachedDBDagBag, LRUCache, 512, id="defaults_bounded_lru"),
+            pytest.param("1024", "0", CachedDBDagBag, LRUCache, 1024, id="size_only_lru"),
+            pytest.param("1024", "3600", CachedDBDagBag, TTLCache, 1024, id="size_and_ttl"),
+            pytest.param("0", "3600", CachedDBDagBag, TTLCache, math.inf, id="ttl_only_uncapped"),
+            pytest.param("0", "0", CachedDBDagBag, dict, None, id="both_zero_no_eviction"),
+        ],
+    )
+    def test_scheduler_cache_follows_its_config(
+        self, cache_size, cache_ttl, expected_bag_type, expected_cache_type, expected_maxsize
+    ):
+        from airflow.jobs.scheduler_job_runner import _create_scheduler_dag_bag
+
+        overrides = {}
+        if cache_size is not None:
+            overrides[("scheduler", "dag_cache_size")] = cache_size
+        if cache_ttl is not None:
+            overrides[("scheduler", "dag_cache_ttl")] = cache_ttl
+
+        with conf_vars(overrides):
+            dag_bag = _create_scheduler_dag_bag()
+
+        assert type(dag_bag) is expected_bag_type
+        assert isinstance(dag_bag._dags, expected_cache_type)
+        if expected_maxsize is not None:
+            assert dag_bag._dags.maxsize == expected_maxsize
+
+    @pytest.mark.parametrize(
+        ("cache_size", "cache_ttl", "expected_message"),
+        [
+            pytest.param(
+                "-1",
+                "0",
+                "[scheduler] dag_cache_size must be greater than or equal to 0",
+                id="negative_size",
+            ),
+            pytest.param(
+                "512",
+                "-1",
+                "[scheduler] dag_cache_ttl must be greater than or equal to 0",
+                id="negative_ttl",
+            ),
+        ],
+    )
+    def test_scheduler_cache_rejects_negative_config(self, cache_size, cache_ttl, expected_message):
+        from airflow.jobs.scheduler_job_runner import _create_scheduler_dag_bag
+
+        with conf_vars(
+            {("scheduler", "dag_cache_size"): cache_size, ("scheduler", "dag_cache_ttl"): cache_ttl}
+        ):
+            with pytest.raises(ValueError, match=re.escape(expected_message)):
+                _create_scheduler_dag_bag()
 
     def test_cached_bag_requires_non_empty_stats_prefix(self):
         """A cache with no namespace to report under must fail at wiring time, not mid-request."""
@@ -457,6 +632,24 @@ class TestDBDagBagCache:
 
         dag_bag._get_dag("test_version", mock_session)
 
+        mock_stats.incr.assert_called_with(f"{STUB_PREFIX}.cache_hit")
+
+    @patch("airflow.models.dagbag.stats", autospec=True)
+    @patch.object(SerializedDagModel, "get", autospec=True)
+    def test_latest_lookup_cache_hit_metric_emitted(self, mock_get, mock_stats):
+        """A latest-Dag lookup that reuses a matching cache entry emits a cache hit."""
+        dag_bag = _stub_dag_bag(cache_size=10, cache_ttl=60)
+        mock_dag = MagicMock(spec=SerializedDAG)
+        mock_serdag = MagicMock(spec=SerializedDagModel)
+        mock_serdag.dag = mock_dag
+        mock_serdag.dag_version_id = "v1"
+        mock_serdag.dag_hash = "hash1"
+        mock_get.return_value = mock_serdag
+        dag_bag._dags["v1"] = _CacheEntry(mock_dag, "hash1", 0.0)
+
+        result = dag_bag.get_latest_version_of_dag("dag", session=MagicMock(spec=SerializedDagModel))
+
+        assert result is mock_dag
         mock_stats.incr.assert_called_with(f"{STUB_PREFIX}.cache_hit")
 
     @patch("airflow.models.dagbag.stats")

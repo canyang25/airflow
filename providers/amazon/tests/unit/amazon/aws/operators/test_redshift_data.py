@@ -17,9 +17,9 @@
 # under the License.
 from __future__ import annotations
 
-import warnings
 from datetime import datetime
 from unittest import mock
+from unittest.mock import ANY
 
 import botocore.exceptions
 import pytest
@@ -27,13 +27,12 @@ import pytest
 from airflow.models.dag import DAG
 from airflow.providers.amazon.aws.hooks.redshift_data import QueryExecutionOutput
 from airflow.providers.amazon.aws.operators.redshift_data import (
-    _DURABLE_UNSET,
     RedshiftDataOperator,
-    _warn_and_disable_durable_pre_3_3,
 )
 from airflow.providers.amazon.aws.triggers.redshift_data import RedshiftDataTrigger
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
 
+from tests_common.test_utils.task_state import get_non_reserved_task_state_writes
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
@@ -112,7 +111,9 @@ class TestRedshiftDataOperator:
             "ignored and this task will run non-deferrable."
         )
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query", autospec=True
+    )
     @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
     def test_execute(self, mock_conn, mock_exec_query):
         cluster_identifier = "cluster_identifier"
@@ -146,6 +147,7 @@ class TestRedshiftDataOperator:
         actual_result = operator.execute({"ti": mock_ti})
 
         mock_exec_query.assert_called_once_with(
+            ANY,
             sql=SQL,
             database=DATABASE,
             cluster_identifier=cluster_identifier,
@@ -165,7 +167,9 @@ class TestRedshiftDataOperator:
         assert actual_result == [STATEMENT_ID]
         mock_ti.xcom_push.assert_not_called()
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query", autospec=True
+    )
     @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
     def test_execute_with_workgroup_name(self, mock_conn, mock_exec_query):
         cluster_identifier = None
@@ -202,6 +206,7 @@ class TestRedshiftDataOperator:
         # Assertions
         assert actual_result == [STATEMENT_ID]
         mock_exec_query.assert_called_once_with(
+            ANY,
             sql=SQL,
             database=DATABASE,
             cluster_identifier=cluster_identifier,
@@ -217,7 +222,9 @@ class TestRedshiftDataOperator:
             session_keep_alive_seconds=None,
         )
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query", autospec=True
+    )
     @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
     def test_execute_new_session(self, mock_conn, mock_exec_query):
         cluster_identifier = "cluster_identifier"
@@ -253,6 +260,7 @@ class TestRedshiftDataOperator:
         operator.execute({"ti": mock_ti})
 
         mock_exec_query.assert_called_once_with(
+            ANY,
             sql=SQL,
             database=DATABASE,
             cluster_identifier=cluster_identifier,
@@ -360,12 +368,17 @@ class TestRedshiftDataOperator:
         mock_conn.get_statement_result.assert_called_once_with(Id=STATEMENT_ID)
 
     @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
-    @mock.patch("airflow.providers.amazon.aws.operators.redshift_data.RedshiftDataOperator.defer")
+    @mock.patch(
+        "airflow.providers.amazon.aws.operators.redshift_data.RedshiftDataOperator.defer", autospec=True
+    )
     @mock.patch(
         "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.check_query_is_finished",
         return_value=True,
+        autospec=True,
     )
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query", autospec=True
+    )
     def test_execute_finished_before_defer(
         self, mock_exec_query, check_query_is_finished, mock_defer, mock_conn
     ):
@@ -397,6 +410,7 @@ class TestRedshiftDataOperator:
 
         assert not mock_defer.called
         mock_exec_query.assert_called_once_with(
+            ANY,
             sql=SQL,
             database=DATABASE,
             cluster_identifier=cluster_identifier,
@@ -415,8 +429,11 @@ class TestRedshiftDataOperator:
     @mock.patch(
         "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.check_query_is_finished",
         return_value=False,
+        autospec=True,
     )
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query", autospec=True
+    )
     def test_execute_defer(self, mock_exec_query, check_query_is_finished, deferrable_operator):
         mock_ti = mock.MagicMock(name="MockedTaskInstance")
         with pytest.raises(TaskDeferred) as exc:
@@ -428,8 +445,11 @@ class TestRedshiftDataOperator:
     @mock.patch(
         "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.check_query_is_finished",
         return_value=False,
+        autospec=True,
     )
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query", autospec=True
+    )
     def test_execute_defer_propagates_cancel_on_kill_false(self, mock_exec_query, check_query_is_finished):
         """cancel_on_kill=False on the operator reaches the trigger, so the deferred kill is a no-op."""
         operator = RedshiftDataOperator(
@@ -467,17 +487,24 @@ class TestRedshiftDataOperator:
 
         deferrable_operator.statement_id = "uuid"
 
-        with mock.patch.object(deferrable_operator.log, "info") as mock_log_info:
+        with mock.patch.object(deferrable_operator.log, "info", autospec=True) as mock_log_info:
             assert deferrable_operator.execute_complete(
                 context=None,
                 event={"status": "success", "message": "Job completed", "statement_id": "uuid"},
             ) == ["uuid"]
         mock_log_info.assert_called_with("%s completed successfully.", TASK_ID)
 
-    @mock.patch("airflow.providers.amazon.aws.operators.redshift_data.RedshiftDataOperator.defer")
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.check_query_is_finished")
+    @mock.patch(
+        "airflow.providers.amazon.aws.operators.redshift_data.RedshiftDataOperator.defer", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.check_query_is_finished",
+        autospec=True,
+    )
     @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query", autospec=True
+    )
     def test_no_wait_for_completion(
         self, mock_exec_query, mock_conn, mock_check_query_is_finished, mock_defer
     ):
@@ -559,7 +586,9 @@ class TestRedshiftDataOperatorDurable:
             operation_name="DescribeStatement",
         )
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query", autospec=True
+    )
     @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
     def test_persists_statement_id_to_task_state_store_on_fresh_submit(self, mock_conn, mock_exec_query):
         operator = self._make_operator()
@@ -571,9 +600,13 @@ class TestRedshiftDataOperatorDurable:
         operator.execute(self._context(task_store))
 
         mock_exec_query.assert_called_once()
-        task_store.set.assert_called_once_with("redshift_statement_id", STATEMENT_ID)
+        assert get_non_reserved_task_state_writes(task_store) == [
+            mock.call("redshift_statement_id", STATEMENT_ID)
+        ]
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query", autospec=True
+    )
     @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
     def test_reconnects_to_running_statement_without_resubmitting(self, mock_conn, mock_exec_query):
         operator = self._make_operator()
@@ -590,10 +623,12 @@ class TestRedshiftDataOperatorDurable:
         result = operator.execute(self._context(task_store))
 
         mock_exec_query.assert_not_called()
-        task_store.set.assert_not_called()
+        assert get_non_reserved_task_state_writes(task_store) == []
         assert result == [STATEMENT_ID]
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query", autospec=True
+    )
     @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
     def test_already_succeeded_returns_result_without_polling(self, mock_conn, mock_exec_query):
         operator = self._make_operator()
@@ -608,7 +643,9 @@ class TestRedshiftDataOperatorDurable:
         # Only get_job_status + get_sql_results should have called describe_statement -- no poll loop.
         assert mock_conn.describe_statement.call_count == 2
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query", autospec=True
+    )
     @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
     def test_resubmits_when_stored_statement_in_terminal_failure(self, mock_conn, mock_exec_query):
         operator = self._make_operator()
@@ -625,10 +662,14 @@ class TestRedshiftDataOperatorDurable:
         result = operator.execute(self._context(task_store))
 
         mock_exec_query.assert_called_once()
-        task_store.set.assert_called_once_with("redshift_statement_id", NEW_STATEMENT_ID)
+        assert get_non_reserved_task_state_writes(task_store) == [
+            mock.call("redshift_statement_id", NEW_STATEMENT_ID)
+        ]
         assert result == [NEW_STATEMENT_ID]
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query", autospec=True
+    )
     @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
     def test_resubmits_when_stored_statement_not_found(self, mock_conn, mock_exec_query):
         operator = self._make_operator()
@@ -644,10 +685,14 @@ class TestRedshiftDataOperatorDurable:
         result = operator.execute(self._context(task_store))
 
         mock_exec_query.assert_called_once()
-        task_store.set.assert_called_once_with("redshift_statement_id", NEW_STATEMENT_ID)
+        assert get_non_reserved_task_state_writes(task_store) == [
+            mock.call("redshift_statement_id", NEW_STATEMENT_ID)
+        ]
         assert result == [NEW_STATEMENT_ID]
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query", autospec=True
+    )
     @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
     def test_durable_false_never_touches_task_state_store(self, mock_conn, mock_exec_query):
         operator = self._make_operator(durable=False)
@@ -659,10 +704,14 @@ class TestRedshiftDataOperatorDurable:
 
         mock_exec_query.assert_called_once()
         task_store.get.assert_not_called()
-        task_store.set.assert_not_called()
+        assert get_non_reserved_task_state_writes(task_store) == []
 
-    @mock.patch("airflow.providers.amazon.aws.operators.redshift_data.RedshiftDataOperator.defer")
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query")
+    @mock.patch(
+        "airflow.providers.amazon.aws.operators.redshift_data.RedshiftDataOperator.defer", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query", autospec=True
+    )
     @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
     def test_deferrable_unaffected_by_durable(self, mock_conn, mock_exec_query, mock_defer):
         operator = self._make_operator(deferrable=True)
@@ -674,9 +723,11 @@ class TestRedshiftDataOperatorDurable:
 
         assert mock_defer.called
         task_store.get.assert_not_called()
-        task_store.set.assert_not_called()
+        assert get_non_reserved_task_state_writes(task_store) == []
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query", autospec=True
+    )
     @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
     def test_wait_for_completion_false_still_protects_against_duplicate_submission(
         self, mock_conn, mock_exec_query
@@ -738,18 +789,3 @@ class TestRedshiftDataOperatorDurable:
         ):
             operator = self._make_operator()
         assert operator.durable is False
-
-
-class TestWarnAndDisableDurableAirflowPre3_3:
-    def test_no_warning_when_unset(self):
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            result = _warn_and_disable_durable_pre_3_3(_DURABLE_UNSET)
-        assert result is False
-        assert caught == []
-
-    @pytest.mark.parametrize("value", [True, False])
-    def test_warns_and_disables_when_explicitly_set(self, value):
-        with pytest.warns(UserWarning, match="durable.*no effect"):
-            result = _warn_and_disable_durable_pre_3_3(value)
-        assert result is False

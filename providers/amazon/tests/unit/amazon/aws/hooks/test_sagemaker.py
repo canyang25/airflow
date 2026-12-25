@@ -17,10 +17,11 @@
 # under the License.
 from __future__ import annotations
 
+import re
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest import mock
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import pytest
 from botocore.exceptions import ClientError
@@ -36,6 +37,8 @@ from airflow.providers.amazon.aws.hooks.sagemaker import (
     secondary_training_status_message,
 )
 from airflow.providers.common.compat.sdk import AirflowException
+
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_1_PLUS
 
 role = "arn:aws:iam:role/test-role"
 
@@ -241,7 +244,7 @@ test_evaluation_config = {
 
 
 class TestSageMakerHook:
-    @mock.patch.object(AwsLogsHook, "get_log_events")
+    @mock.patch.object(AwsLogsHook, "get_log_events", autospec=True)
     def test_multi_stream_iter(self, mock_log_stream):
         event = {"timestamp": 1}
         mock_log_stream.side_effect = [iter([event]), iter([]), None]
@@ -249,20 +252,20 @@ class TestSageMakerHook:
         event_iter = hook.multi_stream_iter("log", [None, None, None])
         assert next(event_iter) == (0, event)
 
-    @mock.patch.object(S3Hook, "create_bucket")
-    @mock.patch.object(S3Hook, "load_file")
+    @mock.patch.object(S3Hook, "create_bucket", autospec=True)
+    @mock.patch.object(S3Hook, "load_file", autospec=True)
     def test_configure_s3_resources(self, mock_load_file, mock_create_bucket):
         hook = SageMakerHook()
         evaluation_result = {"Image": image, "Role": role}
         hook.configure_s3_resources(test_evaluation_config)
         assert test_evaluation_config == evaluation_result
-        mock_create_bucket.assert_called_once_with(bucket_name=bucket)
-        mock_load_file.assert_called_once_with(path, key, bucket)
+        mock_create_bucket.assert_called_once_with(ANY, bucket_name=bucket)
+        mock_load_file.assert_called_once_with(ANY, path, key, bucket)
 
-    @mock.patch.object(SageMakerHook, "get_conn")
-    @mock.patch.object(S3Hook, "check_for_key")
-    @mock.patch.object(S3Hook, "check_for_bucket")
-    @mock.patch.object(S3Hook, "check_for_prefix")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
+    @mock.patch.object(S3Hook, "check_for_key", autospec=True)
+    @mock.patch.object(S3Hook, "check_for_bucket", autospec=True)
+    @mock.patch.object(S3Hook, "check_for_prefix", autospec=True)
     def test_check_s3_url(self, mock_check_prefix, mock_check_bucket, mock_check_key, mock_client):
         mock_client.return_value = None
         hook = SageMakerHook()
@@ -276,33 +279,33 @@ class TestSageMakerHook:
         assert hook.check_s3_url(data_url) is True
         assert hook.check_s3_url(data_url) is True
 
-    @mock.patch.object(SageMakerHook, "get_conn")
-    @mock.patch.object(SageMakerHook, "check_s3_url")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
+    @mock.patch.object(SageMakerHook, "check_s3_url", autospec=True)
     def test_check_valid_training(self, mock_check_url, mock_client):
         mock_client.return_value = None
         hook = SageMakerHook()
         hook.check_training_config(create_training_params)
-        mock_check_url.assert_called_once_with(data_url)
+        mock_check_url.assert_called_once_with(ANY, data_url)
 
         # InputDataConfig is optional, verify if check succeeds without InputDataConfig
         create_training_params_no_inputdataconfig = create_training_params.copy()
         create_training_params_no_inputdataconfig.pop("InputDataConfig")
         hook.check_training_config(create_training_params_no_inputdataconfig)
 
-    @mock.patch.object(SageMakerHook, "get_conn")
-    @mock.patch.object(SageMakerHook, "check_s3_url")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
+    @mock.patch.object(SageMakerHook, "check_s3_url", autospec=True)
     def test_check_valid_tuning(self, mock_check_url, mock_client):
         mock_client.return_value = None
         hook = SageMakerHook()
         hook.check_tuning_config(create_tuning_params)
-        mock_check_url.assert_called_once_with(data_url)
+        mock_check_url.assert_called_once_with(ANY, data_url)
 
     def test_conn(self):
         hook = SageMakerHook(aws_conn_id="sagemaker_test_conn_id")
         assert hook.aws_conn_id == "sagemaker_test_conn_id"
 
-    @mock.patch.object(SageMakerHook, "check_training_config")
-    @mock.patch.object(SageMakerHook, "get_conn")
+    @mock.patch.object(SageMakerHook, "check_training_config", autospec=True)
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
     def test_create_training_job(self, mock_client, mock_check_training):
         mock_check_training.return_value = True
         mock_session = mock.Mock()
@@ -316,9 +319,9 @@ class TestSageMakerHook:
         mock_session.create_training_job.assert_called_once_with(**create_training_params)
         assert response == test_arn_return
 
-    @mock.patch.object(SageMakerHook, "check_training_config")
-    @mock.patch.object(SageMakerHook, "get_conn")
-    @mock.patch("time.sleep", return_value=None)
+    @mock.patch.object(SageMakerHook, "check_training_config", autospec=True)
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
+    @mock.patch("time.sleep", return_value=None, autospec=True)
     def test_training_ends_with_wait(self, _, mock_client, mock_check_training):
         mock_check_training.return_value = True
         mock_session = mock.Mock()
@@ -338,9 +341,9 @@ class TestSageMakerHook:
         )
         assert mock_session.describe_training_job.call_count == 3
 
-    @mock.patch.object(SageMakerHook, "check_training_config")
-    @mock.patch.object(SageMakerHook, "get_conn")
-    @mock.patch("time.sleep", return_value=None)
+    @mock.patch.object(SageMakerHook, "check_training_config", autospec=True)
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
+    @mock.patch("time.sleep", return_value=None, autospec=True)
     def test_training_throws_error_when_failed_with_wait(self, _, mock_client, mock_check_training):
         mock_check_training.return_value = True
         mock_session = mock.Mock()
@@ -365,8 +368,8 @@ class TestSageMakerHook:
             )
         assert mock_session.describe_training_job.call_count == 3
 
-    @mock.patch.object(SageMakerHook, "check_tuning_config")
-    @mock.patch.object(SageMakerHook, "get_conn")
+    @mock.patch.object(SageMakerHook, "check_tuning_config", autospec=True)
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
     def test_create_tuning_job(self, mock_client, mock_check_tuning_config):
         mock_session = mock.Mock()
         attrs = {"create_hyper_parameter_tuning_job.return_value": test_arn_return}
@@ -377,8 +380,8 @@ class TestSageMakerHook:
         mock_session.create_hyper_parameter_tuning_job.assert_called_once_with(**create_tuning_params)
         assert response == test_arn_return
 
-    @mock.patch.object(SageMakerHook, "check_s3_url")
-    @mock.patch.object(SageMakerHook, "get_conn")
+    @mock.patch.object(SageMakerHook, "check_s3_url", autospec=True)
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
     def test_create_transform_job(self, mock_client, mock_check_url):
         mock_check_url.return_value = True
         mock_session = mock.Mock()
@@ -390,7 +393,7 @@ class TestSageMakerHook:
         mock_session.create_transform_job.assert_called_once_with(**create_transform_params)
         assert response == test_arn_return
 
-    @mock.patch.object(SageMakerHook, "get_conn")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
     def test_create_transform_job_fs(self, mock_client):
         mock_session = mock.Mock()
         attrs = {"create_transform_job.return_value": test_arn_return}
@@ -401,7 +404,7 @@ class TestSageMakerHook:
         mock_session.create_transform_job.assert_called_once_with(**create_transform_params_fs)
         assert response == test_arn_return
 
-    @mock.patch.object(SageMakerHook, "get_conn")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
     def test_create_model(self, mock_client):
         mock_session = mock.Mock()
         attrs = {"create_model.return_value": test_arn_return}
@@ -412,7 +415,7 @@ class TestSageMakerHook:
         mock_session.create_model.assert_called_once_with(**create_model_params)
         assert response == test_arn_return
 
-    @mock.patch.object(SageMakerHook, "get_conn")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
     def test_create_endpoint_config(self, mock_client):
         mock_session = mock.Mock()
         attrs = {"create_endpoint_config.return_value": test_arn_return}
@@ -423,7 +426,7 @@ class TestSageMakerHook:
         mock_session.create_endpoint_config.assert_called_once_with(**create_endpoint_config_params)
         assert response == test_arn_return
 
-    @mock.patch.object(SageMakerHook, "get_conn")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
     def test_create_endpoint(self, mock_client):
         mock_session = mock.Mock()
         attrs = {"create_endpoint.return_value": test_arn_return}
@@ -434,7 +437,7 @@ class TestSageMakerHook:
         mock_session.create_endpoint.assert_called_once_with(**create_endpoint_params)
         assert response == test_arn_return
 
-    @mock.patch.object(SageMakerHook, "get_conn")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
     def test_update_endpoint(self, mock_client):
         mock_session = mock.Mock()
         attrs = {"update_endpoint.return_value": test_arn_return}
@@ -445,7 +448,7 @@ class TestSageMakerHook:
         mock_session.update_endpoint.assert_called_once_with(**update_endpoint_params)
         assert response == test_arn_return
 
-    @mock.patch.object(SageMakerHook, "get_conn")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
     def test_describe_training_job(self, mock_client):
         mock_session = mock.Mock()
         attrs = {"describe_training_job.return_value": "InProgress"}
@@ -456,7 +459,7 @@ class TestSageMakerHook:
         mock_session.describe_training_job.assert_called_once_with(TrainingJobName=job_name)
         assert response == "InProgress"
 
-    @mock.patch.object(SageMakerHook, "get_conn")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
     def test_describe_tuning_job(self, mock_client):
         mock_session = mock.Mock()
         attrs = {"describe_hyper_parameter_tuning_job.return_value": "InProgress"}
@@ -469,7 +472,7 @@ class TestSageMakerHook:
         )
         assert response == "InProgress"
 
-    @mock.patch.object(SageMakerHook, "get_conn")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
     def test_describe_transform_job(self, mock_client):
         mock_session = mock.Mock()
         attrs = {"describe_transform_job.return_value": "InProgress"}
@@ -480,7 +483,7 @@ class TestSageMakerHook:
         mock_session.describe_transform_job.assert_called_once_with(TransformJobName=job_name)
         assert response == "InProgress"
 
-    @mock.patch.object(SageMakerHook, "get_conn")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
     def test_describe_model(self, mock_client):
         mock_session = mock.Mock()
         attrs = {"describe_model.return_value": model_name}
@@ -491,7 +494,7 @@ class TestSageMakerHook:
         mock_session.describe_model.assert_called_once_with(ModelName=model_name)
         assert response == model_name
 
-    @mock.patch.object(SageMakerHook, "get_conn")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
     def test_describe_endpoint_config(self, mock_client):
         mock_session = mock.Mock()
         attrs = {"describe_endpoint_config.return_value": config_name}
@@ -502,7 +505,7 @@ class TestSageMakerHook:
         mock_session.describe_endpoint_config.assert_called_once_with(EndpointConfigName=config_name)
         assert response == config_name
 
-    @mock.patch.object(SageMakerHook, "get_conn")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
     def test_describe_endpoint(self, mock_client):
         mock_session = mock.Mock()
         attrs = {"describe_endpoint.return_value": "InProgress"}
@@ -528,7 +531,7 @@ class TestSageMakerHook:
     def test_secondary_training_status_message_status_changed(self):
         now = datetime.now(tzlocal())
         SECONDARY_STATUS_DESCRIPTION_1["LastModifiedTime"] = now
-        expected_time = now.astimezone(tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        expected_time = now.astimezone(tz=UTC).strftime("%Y-%m-%d %H:%M:%S")
         expected = f"{expected_time} {status} - {message}"
         assert (
             secondary_training_status_message(SECONDARY_STATUS_DESCRIPTION_1, SECONDARY_STATUS_DESCRIPTION_2)
@@ -536,8 +539,8 @@ class TestSageMakerHook:
         )
 
     @mock.patch.object(AwsLogsHook, "conn")
-    @mock.patch.object(SageMakerHook, "get_conn")
-    @mock.patch.object(time, "monotonic")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
+    @mock.patch.object(time, "monotonic", autospec=True)
     def test_describe_training_job_with_logs_in_progress(self, mock_time, mock_client, mock_log_client):
         mock_session = mock.Mock()
         mock_log_session = mock.Mock()
@@ -565,7 +568,7 @@ class TestSageMakerHook:
 
     @pytest.mark.parametrize("log_state", [LogState.JOB_COMPLETE, LogState.COMPLETE])
     @mock.patch.object(AwsLogsHook, "conn")
-    @mock.patch.object(SageMakerHook, "get_conn")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
     def test_describe_training_job_with_complete_states(self, mock_client, mock_log_client, log_state):
         mock_session = mock.Mock()
         mock_log_session = mock.Mock()
@@ -590,11 +593,11 @@ class TestSageMakerHook:
         )
         assert response == (LogState.COMPLETE, {}, 0)
 
-    @mock.patch.object(SageMakerHook, "check_training_config")
+    @mock.patch.object(SageMakerHook, "check_training_config", autospec=True)
     @mock.patch.object(AwsLogsHook, "conn")
-    @mock.patch.object(SageMakerHook, "get_conn")
-    @mock.patch.object(SageMakerHook, "describe_training_job_with_log")
-    @mock.patch("time.sleep", return_value=None)
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
+    @mock.patch.object(SageMakerHook, "describe_training_job_with_log", autospec=True)
+    @mock.patch("time.sleep", return_value=None, autospec=True)
     def test_training_with_logs(self, _, mock_describe, mock_client, mock_log_client, mock_check_training):
         mock_check_training.return_value = True
         mock_describe.side_effect = [
@@ -623,21 +626,21 @@ class TestSageMakerHook:
         assert mock_describe.call_count == 3
         assert mock_session.describe_training_job.call_count == 1
 
-    @mock.patch.object(SageMakerHook, "get_conn")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
     def test_count_processing_jobs_by_name(self, mock_conn):
         hook = SageMakerHook(aws_conn_id="sagemaker_test_conn_id")
         existing_job_name = "existing_job"
-        mock_conn().list_processing_jobs.return_value = {
+        mock_conn.return_value.list_processing_jobs.return_value = {
             "ProcessingJobSummaries": [{"ProcessingJobName": existing_job_name}]
         }
         ret = hook.count_processing_jobs_by_name(existing_job_name)
         assert ret == 1
 
-    @mock.patch.object(SageMakerHook, "get_conn")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
     def test_count_processing_jobs_by_name_only_counts_actual_hits(self, mock_conn):
         hook = SageMakerHook(aws_conn_id="sagemaker_test_conn_id")
         existing_job_name = "existing_job"
-        mock_conn().list_processing_jobs.return_value = {
+        mock_conn.return_value.list_processing_jobs.return_value = {
             "ProcessingJobSummaries": [
                 {"ProcessingJobName": existing_job_name},
                 {"ProcessingJobName": f"contains_but_does_not_start_with_{existing_job_name}"},
@@ -647,26 +650,26 @@ class TestSageMakerHook:
         ret = hook.count_processing_jobs_by_name(existing_job_name)
         assert ret == 1
 
-    @mock.patch.object(SageMakerHook, "get_conn")
-    @mock.patch("time.sleep", return_value=None)
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
+    @mock.patch("time.sleep", return_value=None, autospec=True)
     def test_count_processing_jobs_by_name_retries_on_throttle_exception(self, _, mock_conn):
         throttle_exception = ClientError(
             error_response={"Error": {"Code": "ThrottlingException"}}, operation_name="empty"
         )
         successful_result = {"ProcessingJobSummaries": [{"ProcessingJobName": "existing_job"}]}
         # Return a ThrottleException on the first call, then a mocked successful value the second.
-        mock_conn().list_processing_jobs.side_effect = [throttle_exception, successful_result]
+        mock_conn.return_value.list_processing_jobs.side_effect = [throttle_exception, successful_result]
         hook = SageMakerHook(aws_conn_id="sagemaker_test_conn_id")
 
         ret = hook.count_processing_jobs_by_name("existing_job")
 
-        assert mock_conn().list_processing_jobs.call_count == 2
+        assert mock_conn.return_value.list_processing_jobs.call_count == 2
         assert ret == 1
 
-    @mock.patch.object(SageMakerHook, "get_conn")
-    @mock.patch("time.sleep", return_value=None)
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
+    @mock.patch("time.sleep", return_value=None, autospec=True)
     def test_count_processing_jobs_by_name_fails_after_max_retries(self, _, mock_conn):
-        mock_conn().list_processing_jobs.side_effect = ClientError(
+        mock_conn.return_value.list_processing_jobs.side_effect = ClientError(
             error_response={"Error": {"Code": "ThrottlingException"}}, operation_name="empty"
         )
         hook = SageMakerHook(aws_conn_id="sagemaker_test_conn_id")
@@ -675,13 +678,13 @@ class TestSageMakerHook:
         with pytest.raises(ClientError) as raised_exception:
             hook.count_processing_jobs_by_name("existing_job", retries=retries)
 
-        assert mock_conn().list_processing_jobs.call_count == retries + 1
+        assert mock_conn.return_value.list_processing_jobs.call_count == retries + 1
         assert raised_exception.value.response["Error"]["Code"] == "ThrottlingException"
 
-    @mock.patch.object(SageMakerHook, "get_conn")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
     def test_count_processing_jobs_by_name_job_not_exists_should_return_falsy(self, mock_conn):
         error_resp = {"Error": {"Code": "ResourceNotFound"}}
-        mock_conn().list_processing_jobs.side_effect = ClientError(
+        mock_conn.return_value.list_processing_jobs.side_effect = ClientError(
             error_response=error_resp, operation_name="empty"
         )
         hook = SageMakerHook(aws_conn_id="sagemaker_test_conn_id")
@@ -692,7 +695,7 @@ class TestSageMakerHook:
     @mock_aws
     def test_delete_model(self):
         hook = SageMakerHook()
-        with patch.object(hook.conn, "delete_model") as mock_delete:
+        with patch.object(hook.conn, "delete_model", autospec=True) as mock_delete:
             hook.delete_model(model_name="test")
         mock_delete.assert_called_once_with(ModelName="test")
 
@@ -728,6 +731,98 @@ class TestSageMakerHook:
             assert transformed_param["Name"] in params_dict.keys()
             # Value contains the value associated with the key in Name
             assert transformed_param["Value"] == params_dict[transformed_param["Name"]]
+
+    @patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.conn", new_callable=mock.PropertyMock)
+    def test_stop_processing_job(self, mock_conn):
+        hook = SageMakerHook(aws_conn_id="aws_default")
+
+        hook.stop_processing_job(processing_job_name="job_name")
+
+        mock_conn().stop_processing_job.assert_called_once_with(ProcessingJobName="job_name")
+
+    @patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.conn", new_callable=mock.PropertyMock)
+    def test_stop_processing_job_swallows_validation_exception(self, mock_conn):
+        mock_conn().stop_processing_job.side_effect = ClientError(
+            error_response={"Error": {"Code": "ValidationException", "Message": "already Completed"}},
+            operation_name="StopProcessingJob",
+        )
+
+        hook = SageMakerHook(aws_conn_id="aws_default")
+
+        hook.stop_processing_job(processing_job_name="job_name")
+
+        mock_conn().stop_processing_job.assert_called_once_with(ProcessingJobName="job_name")
+
+    @patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.conn", new_callable=mock.PropertyMock)
+    def test_stop_processing_job_raises_other_client_errors(self, mock_conn):
+        error = ClientError(
+            error_response={"Error": {"Code": "AccessDeniedException"}},
+            operation_name="StopProcessingJob",
+        )
+        mock_conn().stop_processing_job.side_effect = error
+
+        hook = SageMakerHook(aws_conn_id="aws_default")
+
+        with pytest.raises(ClientError) as raised_exception:
+            hook.stop_processing_job(processing_job_name="job_name")
+
+        assert raised_exception.value == error
+
+    @patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.conn", new_callable=mock.PropertyMock)
+    def test_stop_training_job(self, mock_conn):
+        hook = SageMakerHook(aws_conn_id="aws_default")
+
+        hook.stop_training_job(training_job_name="job_name")
+
+        mock_conn().stop_training_job.assert_called_once_with(TrainingJobName="job_name")
+
+    @patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.conn", new_callable=mock.PropertyMock)
+    def test_stop_training_job_swallows_validation_exception(self, mock_conn):
+        mock_conn().stop_training_job.side_effect = ClientError(
+            error_response={"Error": {"Code": "ValidationException", "Message": "already Completed"}},
+            operation_name="StopTrainingJob",
+        )
+
+        hook = SageMakerHook(aws_conn_id="aws_default")
+
+        hook.stop_training_job(training_job_name="job_name")
+
+        mock_conn().stop_training_job.assert_called_once_with(TrainingJobName="job_name")
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_1_PLUS,
+        reason="caplog only supports structured assertions under structlog, from Airflow 3.1+",
+    )
+    @patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.conn", new_callable=mock.PropertyMock)
+    def test_stop_training_job_warns_when_the_job_is_not_running(self, mock_conn, caplog):
+        mock_conn().stop_training_job.side_effect = ClientError(
+            error_response={"Error": {"Code": "ValidationException", "Message": "already Completed"}},
+            operation_name="StopTrainingJob",
+        )
+
+        hook = SageMakerHook(aws_conn_id="aws_default")
+
+        hook.stop_training_job(training_job_name="job_name")
+
+        assert {
+            "event": re.compile(r"Could not stop training job job_name"),
+            "log_level": "warning",
+        } in caplog
+
+    @patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.conn", new_callable=mock.PropertyMock)
+    def test_stop_training_job_raises_other_client_errors(self, mock_conn):
+        error = ClientError(
+            error_response={"Error": {"Code": "AccessDeniedException"}},
+            operation_name="StopTrainingJob",
+        )
+        mock_conn().stop_training_job.side_effect = error
+
+        hook = SageMakerHook(aws_conn_id="aws_default")
+
+        with pytest.raises(ClientError) as raised_exception:
+            hook.stop_training_job(training_job_name="job_name")
+
+        assert raised_exception.value == error
 
     @patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.conn", new_callable=mock.PropertyMock)
     def test_stop_pipeline_returns_status(self, mock_conn):

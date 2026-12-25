@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
 import boto3
 import pytest
@@ -51,6 +52,18 @@ DEFAULT_DATE = timezone.datetime(2018, 1, 1)
 
 
 class TestS3ToSFTPOperator:
+    @pytest.fixture(autouse=True)
+    def _ssh_default_allows_unknown_host(self, monkeypatch):
+        """Let the bundled ``ssh_default`` connection reach the test SSH server.
+
+        ``no_host_key_check`` now defaults to false, and ``ssh_default`` is a bare
+        ``ssh://localhost`` with no extras, so the transfer operators -- which build
+        their own ``SFTPHook`` from the conn id and cannot be handed a pre-configured
+        hook -- would be refused by host key verification. Setting the extra here is
+        exactly what a deployment relying on the old default has to do.
+        """
+        monkeypatch.setenv("AIRFLOW_CONN_SSH_DEFAULT", "ssh://localhost/?no_host_key_check=true")
+
     def setup_method(self):
         hook = SSHHook(ssh_conn_id="ssh_default")
         hook.no_host_key_check = True
@@ -344,9 +357,9 @@ class TestS3ToSFTPOperatorInit:
             ),
         ],
     )
-    @mock.patch.object(S3ToSFTPOperator, "_download_from_s3")
-    @mock.patch("airflow.providers.amazon.aws.transfers.s3_to_sftp.SSHHook")
-    @mock.patch("airflow.providers.amazon.aws.transfers.s3_to_sftp.S3Hook")
+    @mock.patch.object(S3ToSFTPOperator, "_download_from_s3", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.transfers.s3_to_sftp.SSHHook", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.transfers.s3_to_sftp.S3Hook", autospec=True)
     def test_execute_matches_the_prefix_on_the_file_name(
         self, mock_s3_hook_class, mock_ssh_hook_class, mock_download_from_s3, keys, expected, skipped
     ):
@@ -366,11 +379,11 @@ class TestS3ToSFTPOperatorInit:
             sftp_filenames="new_",
         )
 
-        with mock.patch.object(operator.log, "warning") as mock_log_warning:
+        with mock.patch.object(operator.log, "warning", autospec=True) as mock_log_warning:
             operator.execute(None)
 
         assert mock_download_from_s3.call_args_list == [
-            mock.call(sftp_client, mock_s3_hook, *call) for call in expected
+            mock.call(ANY, sftp_client, mock_s3_hook, *call) for call in expected
         ]
         mock_log_warning.assert_called_once_with(mock.ANY, len(skipped), "pre_", skipped, "")
 
@@ -428,7 +441,7 @@ class TestS3ToSFTPOperatorInit:
             with pytest.raises(FileNotFoundError):
                 op._download_from_s3(MagicMock(), mock_s3_hook, S3_KEY, SFTP_PATH)
         else:
-            with patch.object(op.log, "info") as mock_log:
+            with patch.object(op.log, "info", autospec=True) as mock_log:
                 op._download_from_s3(MagicMock(), mock_s3_hook, S3_KEY, SFTP_PATH)
             mock_log.assert_called_once()
 

@@ -22,7 +22,7 @@ import inspect
 import os
 import re
 from collections.abc import Iterator
-from datetime import datetime as std_datetime, timedelta, timezone as std_timezone
+from datetime import UTC, datetime as std_datetime, timedelta
 from pathlib import Path
 from unittest import mock, mock as async_mock
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
@@ -269,7 +269,7 @@ class TestAwsS3Hook:
     @mock_aws
     def test_create_bucket_account_regional_namespace(self):
         hook = S3Hook()
-        with mock.patch.object(hook, "get_conn") as mock_conn:
+        with mock.patch.object(hook, "get_conn", autospec=True) as mock_conn:
             hook.create_bucket(
                 bucket_name="new_bucket",
                 region_name="us-east-2",
@@ -284,7 +284,7 @@ class TestAwsS3Hook:
     @mock_aws
     def test_create_bucket_account_regional_namespace_us_east_1(self):
         hook = S3Hook()
-        with mock.patch.object(hook, "get_conn") as mock_conn:
+        with mock.patch.object(hook, "get_conn", autospec=True) as mock_conn:
             hook.create_bucket(
                 bucket_name="new_bucket",
                 region_name="us-east-1",
@@ -520,7 +520,7 @@ class TestAwsS3Hook:
         assert hook.read_key("my_key", s3_bucket) == "Contént"
 
     # As of 1.3.2, Moto doesn't support select_object_content yet.
-    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_client_type")
+    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_client_type", autospec=True)
     def test_select_key(self, mock_get_client_type, s3_bucket):
         mock_get_client_type.return_value.select_object_content.return_value = {
             "Payload": [{"Records": {"Payload": b"Cont\xc3"}}, {"Records": {"Payload": b"\xa9nt"}}]
@@ -536,7 +536,7 @@ class TestAwsS3Hook:
             OutputSerialization={"CSV": {}},
         )
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_client_type")
+    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_client_type", autospec=True)
     def test_select_key_with_requester_pay(self, mock_get_client_type, s3_bucket):
         mock_get_client_type.return_value.select_object_content.return_value = {
             "Payload": [{"Records": {"Payload": b"Cont\xc3"}}, {"Records": {"Payload": b"\xa9nt"}}]
@@ -677,6 +677,19 @@ class TestAwsS3Hook:
             Prefix="test",
             **extra_params,
         )
+
+    @pytest.mark.asyncio
+    async def test_get_head_object_async_does_not_print_to_stdout(self, capsys):
+        """Async S3 calls must not emit debug output to stdout."""
+        hook = S3Hook(aws_conn_id=None)
+        client = AsyncMock(spec=["head_object"])
+        client.head_object = AsyncMock(return_value={"ContentLength": 10})
+
+        result = await hook.get_head_object_async(client, "test-key", "test-bucket")
+
+        assert result == {"ContentLength": 10}
+        client.head_object.assert_awaited_once_with(Bucket="test-bucket", Key="test-key")
+        assert capsys.readouterr().out == ""
 
     @pytest.mark.asyncio
     async def test_s3_key_hook_get_head_object_with_error_async(self):
@@ -1171,7 +1184,7 @@ class TestAwsS3Hook:
     @pytest.mark.asyncio
     @mock.patch.object(S3Hook, "_list_keys_async", autospec=True)
     async def test_s3_key_hook_is_keys_unchanged_success_async(self, mock_list_keys, time_machine):
-        frozen_dt = std_datetime(2026, 1, 1, 12, 0, 5, tzinfo=std_timezone.utc)
+        frozen_dt = std_datetime(2026, 1, 1, 12, 0, 5, tzinfo=UTC)
         time_machine.move_to(frozen_dt, tick=False)
         mock_list_keys.return_value = ["test"]
 
@@ -1293,7 +1306,7 @@ class TestAwsS3Hook:
             previous_objects=set(),
             inactivity_seconds=0,
             allow_delete=False,
-            last_activity_time=std_datetime.now(std_timezone.utc),
+            last_activity_time=std_datetime.now(UTC),
         )
         assert response.get("status") == "pending"
 
@@ -1309,6 +1322,83 @@ class TestAwsS3Hook:
         response = boto3.client("s3").get_object_acl(Bucket=s3_bucket, Key="my_key", RequestPayer="requester")
         assert response["Grants"][1]["Permission"] == "READ"
         assert response["Grants"][0]["Permission"] == "FULL_CONTROL"
+
+    @staticmethod
+    def _mock_async_conn(mock_get_async_conn, head_object=None):
+        """Make ``get_async_conn()`` yield an aiobotocore client mock, as ``async with await`` uses it."""
+
+        class S3Client:
+            """The aiobotocore S3 client methods aload_bytes calls."""
+
+            async def head_object(self, **kwargs): ...
+
+            async def put_object(self, **kwargs): ...
+
+        client = AsyncMock(spec=S3Client)
+        client.head_object.return_value = head_object
+
+        class AsyncConn:
+            async def __aenter__(self):
+                return client
+
+            async def __aexit__(self, *exc_info):
+                return None
+
+        mock_get_async_conn.return_value = AsyncConn()
+        return client
+
+    @pytest.mark.asyncio
+    @async_mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.get_async_conn", autospec=True)
+    async def test_aload_bytes(self, mock_get_async_conn, hook_lineage_collector):
+        client = self._mock_async_conn(mock_get_async_conn)
+        hook = S3Hook(aws_conn_id=None)
+
+        await hook.aload_bytes(b"Content", "my_key", "my_bucket")
+
+        client.head_object.assert_awaited_once_with(Bucket="my_bucket", Key="my_key")
+        client.put_object.assert_awaited_once_with(Bucket="my_bucket", Key="my_key", Body=b"Content")
+        assert len(hook_lineage_collector.collected_assets.outputs) == 1
+        assert hook_lineage_collector.collected_assets.outputs[0].asset == Asset(uri="s3://my_bucket/my_key")
+
+    @pytest.mark.asyncio
+    @async_mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.get_async_conn", autospec=True)
+    async def test_aload_bytes_takes_the_bucket_from_an_s3_url(self, mock_get_async_conn):
+        client = self._mock_async_conn(mock_get_async_conn)
+
+        await S3Hook(aws_conn_id=None).aload_bytes(b"Content", "s3://my_bucket/dir/my_key", replace=True)
+
+        client.head_object.assert_not_called()
+        client.put_object.assert_awaited_once_with(Bucket="my_bucket", Key="dir/my_key", Body=b"Content")
+
+    @pytest.mark.asyncio
+    @async_mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.get_async_conn", autospec=True)
+    async def test_aload_bytes_refuses_an_existing_key_without_replace(self, mock_get_async_conn):
+        client = self._mock_async_conn(mock_get_async_conn, head_object={"ContentLength": 7})
+
+        with pytest.raises(ValueError, match="The key my_key already exists."):
+            await S3Hook(aws_conn_id=None).aload_bytes(b"Content", "my_key", "my_bucket")
+        client.put_object.assert_not_called()
+
+    @pytest.mark.asyncio
+    @async_mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.get_async_conn", autospec=True)
+    async def test_aload_bytes_extra_args_do_not_leak_into_the_hook(self, mock_get_async_conn):
+        client = self._mock_async_conn(mock_get_async_conn)
+        hook = S3Hook(aws_conn_id=None, extra_args={"ContentType": "text/plain"}, requester_pays=True)
+
+        await hook.aload_bytes(
+            b"Content", "my_key", "my_bucket", replace=True, encrypt=True, acl_policy="public-read"
+        )
+
+        client.put_object.assert_awaited_once_with(
+            Bucket="my_bucket",
+            Key="my_key",
+            Body=b"Content",
+            ContentType="text/plain",
+            ServerSideEncryption="AES256",
+            ACL="public-read",
+            RequestPayer="requester",
+        )
+        assert hook.extra_args == {"ContentType": "text/plain"}
 
     def test_load_fileobj(self, s3_bucket, tmp_path):
         hook = S3Hook()
@@ -1376,6 +1466,7 @@ class TestAwsS3Hook:
         with mock.patch.object(
             S3Hook,
             "get_conn",
+            autospec=True,
         ) as patched_get_conn:
             mock_hook.copy_object("my_key", "my_key3", s3_bucket, s3_bucket, acl_policy=NO_ACL)
 
@@ -1409,6 +1500,7 @@ class TestAwsS3Hook:
         with mock.patch.object(
             S3Hook,
             "get_conn",
+            autospec=True,
         ) as get_conn:
             mock_hook.copy_object("my_key", "my_key3", s3_bucket, s3_bucket)
             assert len(hook_lineage_collector.collected_assets.inputs) == 1
@@ -1435,7 +1527,7 @@ class TestAwsS3Hook:
     @mock_aws
     def test_copy_object_with_kms_encryption(self, s3_bucket):
         mock_hook = S3Hook()
-        with mock.patch.object(S3Hook, "get_conn") as get_conn:
+        with mock.patch.object(S3Hook, "get_conn", autospec=True) as get_conn:
             mock_hook.copy_object(
                 "my_key",
                 "my_key_encrypted",
@@ -1492,7 +1584,7 @@ class TestAwsS3Hook:
         assert ctx.value.response["Error"]["Code"] == "NoSuchBucket"
 
     @mock_aws
-    @mock.patch("airflow.providers.amazon.aws.hooks.s3.time.sleep")
+    @mock.patch("airflow.providers.amazon.aws.hooks.s3.time.sleep", autospec=True)
     def test_delete_bucket_force_delete_retries_after_late_write(self, mock_sleep, s3_bucket):
         hook = S3Hook()
         hook.load_string("data", key="key", bucket_name=s3_bucket)
@@ -1511,10 +1603,10 @@ class TestAwsS3Hook:
         mock_sleep.assert_called_once_with(500)
 
     def test_provide_bucket_name(self):
-        with mock.patch.object(
-            S3Hook,
-            "get_connection",
+        with mock.patch(
+            "airflow.providers.common.compat.sdk.BaseHook.get_connection",
             return_value=Connection(extra={"service_config": {"s3": {"bucket_name": "bucket_name"}}}),
+            autospec=True,
         ):
 
             class FakeS3Hook(S3Hook):
@@ -1535,6 +1627,80 @@ class TestAwsS3Hook:
             assert test_bucket_name == "some_custom_bucket", (
                 "Expected provided bucket_name to take precedence over fallback"
             )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("extra", "schema", "expected_bucket"),
+        [
+            (
+                {"service_config": {"s3": {"bucket_name": "configured-bucket"}}},
+                "schema-bucket",
+                "configured-bucket",
+            ),
+            ({}, "schema-bucket", "schema-bucket"),
+            ({}, None, None),
+        ],
+        ids=["configured-bucket", "schema-fallback", "no-config"],
+    )
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.s3.get_async_connection",
+        autospec=True,
+    )
+    async def test_provide_bucket_name_async(self, mock_connection, extra, schema, expected_bucket):
+        """Test async bucket resolution using configured and fallback values."""
+
+        class FakeS3Hook(S3Hook):
+            @provide_bucket_name
+            async def test_function(self, bucket_name=None):
+                return bucket_name
+
+        mock_connection.return_value = Connection(
+            conn_id="aws_default",
+            conn_type="aws",
+            schema=schema,
+            extra=extra,
+        )
+
+        hook = FakeS3Hook(aws_conn_id="aws_default")
+
+        assert await hook.test_function() == expected_bucket
+        mock_connection.assert_awaited_once_with("aws_default")
+
+    @pytest.mark.asyncio
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.s3.get_async_connection",
+        autospec=True,
+    )
+    async def test_provide_bucket_name_async_explicit(self, mock_connection):
+        """An explicit bucket overrides connection configuration."""
+
+        class FakeS3Hook(S3Hook):
+            @provide_bucket_name
+            async def test_function(self, bucket_name=None):
+                return bucket_name
+
+        hook = FakeS3Hook(aws_conn_id="aws_default")
+
+        assert await hook.test_function(bucket_name="explicit-bucket") == "explicit-bucket"
+        mock_connection.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.s3.get_async_connection",
+        autospec=True,
+    )
+    async def test_provide_bucket_name_async_without_connection(self, mock_connection):
+        """No connection ID should not trigger connection lookups."""
+
+        class FakeS3Hook(S3Hook):
+            @provide_bucket_name
+            async def test_function(self, bucket_name=None):
+                return bucket_name
+
+        hook = FakeS3Hook(aws_conn_id=None)
+
+        assert await hook.test_function() is None
+        mock_connection.assert_not_awaited()
 
     def test_delete_objects_key_does_not_exist(self, s3_bucket):
         # The behaviour of delete changed in recent version of s3 mock libraries.
@@ -1587,7 +1753,7 @@ class TestAwsS3Hook:
         with pytest.raises(ValueError, match="Missing key parameter!"):
             fake_s3_hook.test_function_with_test_key("s3://foo/bar.csv")
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.s3.NamedTemporaryFile")
+    @mock.patch("airflow.providers.amazon.aws.hooks.s3.NamedTemporaryFile", spec=True)
     def test_download_file(self, mock_temp_file, tmp_path):
         mock_file = mock_temp_file.return_value
         mock_file.name = str(tmp_path / "airflow_tmp_test_s3_hook")
@@ -1610,7 +1776,7 @@ class TestAwsS3Hook:
 
         assert mock_file.name == output_file
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.s3.NamedTemporaryFile")
+    @mock.patch("airflow.providers.amazon.aws.hooks.s3.NamedTemporaryFile", spec=True)
     def test_download_file_closes_handle_on_error(self, mock_temp_file, tmp_path):
         mock_file = mock_temp_file.return_value
         mock_file.name = str(tmp_path / "airflow_tmp_test_s3_hook")
@@ -1625,7 +1791,7 @@ class TestAwsS3Hook:
 
         mock_file.close.assert_called_once_with()
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.s3.NamedTemporaryFile")
+    @mock.patch("airflow.providers.amazon.aws.hooks.s3.NamedTemporaryFile", spec=True)
     def test_download_file_exposes_lineage(self, mock_temp_file, tmp_path, hook_lineage_collector):
         mock_file = mock_temp_file.return_value
         mock_file.name = str(tmp_path / "airflow_tmp_test_s3_hook")
@@ -1742,7 +1908,7 @@ class TestAwsS3Hook:
                 use_autogenerated_subdir=False,
             )
 
-    @mock.patch.object(S3Hook, "get_session")
+    @mock.patch.object(S3Hook, "get_session", autospec=True)
     def test_download_file_with_extra_args_sanitizes_values(self, mock_session):
         bucket = "test_bucket"
         s3_key = "test_key"
@@ -2071,6 +2237,57 @@ class TestAwsS3Hook:
         assert "local file last modified" in logs_string
         assert "Downloaded dag_04.py to" in logs_string
 
+    @pytest.mark.parametrize(
+        ("prefix", "key"),
+        [
+            pytest.param("dags/", "dags/.", id="prefix-dot"),
+            pytest.param("dags/", "dags/./.", id="repeated-dot"),
+            pytest.param("dags/", "dags/../s3_sync_dir", id="parent-directory"),
+            pytest.param("", ".", id="bucket-root-dot"),
+        ],
+    )
+    def test_sync_to_local_dir_skips_keys_mapping_to_root(self, s3_bucket, s3_client, tmp_path, prefix, key):
+        s3_client.put_object(Bucket=s3_bucket, Key=key, Body=b"directory key")
+        s3_client.put_object(Bucket=s3_bucket, Key=f"{prefix}nested/dag.py", Body=b"dag content")
+        s3_client.put_object(Bucket=s3_bucket, Key=f"{prefix}.airflowignore", Body=b"ignore content")
+        sync_local_dir = tmp_path / "s3_sync_dir"
+        sync_local_dir.mkdir()
+        stale_file = sync_local_dir / "stale.py"
+        stale_file.write_bytes(b"stale")
+
+        S3Hook().sync_to_local_dir(bucket_name=s3_bucket, local_dir=sync_local_dir, s3_prefix=prefix)
+
+        assert sync_local_dir.is_dir()
+        assert (sync_local_dir / "nested/dag.py").read_bytes() == b"dag content"
+        assert (sync_local_dir / ".airflowignore").read_bytes() == b"ignore content"
+        assert not stale_file.exists()
+        assert s3_client.get_object(Bucket=s3_bucket, Key=key)["Body"].read() == b"directory key"
+
+    @pytest.mark.parametrize(
+        ("key", "when_added"),
+        [
+            pytest.param("dags/nested/.", "before", id="fresh_sync_dot"),
+            pytest.param("dags/nested/deep/..", "after", id="refresh_parent"),
+        ],
+    )
+    def test_sync_to_local_dir_skips_keys_mapping_to_nested_directory(
+        self, s3_bucket, s3_client, tmp_path, key, when_added
+    ):
+        if when_added == "before":
+            s3_client.put_object(Bucket=s3_bucket, Key=key, Body=b"directory key")
+        s3_client.put_object(Bucket=s3_bucket, Key="dags/nested/dag.py", Body=b"dag content")
+        sync_local_dir = tmp_path / "s3_sync_dir"
+        sync_local_dir.mkdir()
+
+        hook = S3Hook()
+        hook.sync_to_local_dir(bucket_name=s3_bucket, local_dir=sync_local_dir, s3_prefix="dags/")
+        assert (sync_local_dir / "nested/dag.py").read_bytes() == b"dag content"
+
+        if when_added == "after":
+            s3_client.put_object(Bucket=s3_bucket, Key=key, Body=b"directory key")
+        hook.sync_to_local_dir(bucket_name=s3_bucket, local_dir=sync_local_dir, s3_prefix="dags/")
+        assert (sync_local_dir / "nested/dag.py").read_bytes() == b"dag content"
+
     def test_sync_to_local_dir_rejects_key_path_traversal(self, s3_bucket, s3_client, tmp_path):
         s3_client.put_object(Bucket=s3_bucket, Key="dags/../../outside.py", Body=b"test data")
 
@@ -2104,7 +2321,7 @@ class TestAwsS3Hook:
         ("rel_key", "with_conn", "with_bucket", "provide", ["kwargs_bucket", "key.txt"]),
     ],
 )
-@patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+@patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
 def test_unify_and_provide_bucket_name_combination(
     mock_base, key_kind, has_conn, has_bucket, precedence, expected, caplog
 ):
@@ -2167,7 +2384,7 @@ def test_unify_and_provide_bucket_name_combination(
         ("rel_key", "with_conn", "with_bucket", ["kwargs_bucket", "key.txt"]),
     ],
 )
-@patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+@patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
 def test_s3_head_object_decorated_behavior(mock_conn, has_conn, has_bucket, key_kind, expected):
     if has_conn == "with_conn":
         c = Connection(extra={"service_config": {"s3": {"bucket_name": "conn_bucket"}}})
