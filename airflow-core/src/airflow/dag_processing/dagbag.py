@@ -41,6 +41,7 @@ from airflow.exceptions import (
     AirflowClusterPolicyViolation,
     AirflowDagDuplicatedIdException,
     AirflowException,
+    RemovedInAirflow4Warning,
     UnknownExecutorException,
 )
 from airflow.executors.executor_loader import ExecutorLoader
@@ -164,6 +165,17 @@ def _validate_executor_fields(
             )
 
 
+def _warn_if_include_examples_passed(include_examples: bool | ArgNotSet) -> None:
+    if not is_arg_set(include_examples):
+        return
+    warnings.warn(
+        "DagBag ``include_examples`` is deprecated and ignored. Example Dags are loaded "
+        "from provider bundles; control them with ``[core] load_examples``.",
+        RemovedInAirflow4Warning,
+        stacklevel=3,
+    )
+
+
 def _assign_default_team_pools(
     dag: DAG,
     bundle_name: str | None = None,
@@ -191,6 +203,8 @@ class DagBag(LoggingMixin):
     that one system can run multiple, independent settings sets.
 
     :param dag_folder: the folder to scan to find DAGs
+    :param include_examples: Deprecated and ignored. Example Dags are loaded from provider
+        bundles, gated by ``[core] load_examples``.
     :param safe_mode: when ``False``, scans all python modules for dags.
         When ``True`` uses heuristics (files containing ``DAG`` and ``airflow`` strings)
         to filter python modules to scan for dags.
@@ -215,8 +229,10 @@ class DagBag(LoggingMixin):
         parse_lang_sdk_files: bool = False,
         importer_registry: DagImporterRegistry | None = None,
         team_name: str | None | ArgNotSet = NOTSET,
+        include_examples: bool | ArgNotSet = NOTSET,
     ):
         super().__init__()
+        _warn_if_include_examples_passed(include_examples)
         self.bundle_path = bundle_path
         self.bundle_name = bundle_name
         self.parse_lang_sdk_files = parse_lang_sdk_files
@@ -568,6 +584,8 @@ class DagBag(LoggingMixin):
         dag_folder: str | Path | None = None,
         only_if_updated: bool = True,
         safe_mode: bool = conf.getboolean("core", "DAG_DISCOVERY_SAFE_MODE"),
+        *,
+        include_examples: bool | ArgNotSet = NOTSET,
     ):
         """
         Look for python modules in a given path, import them, and add them to the dagbag collection.
@@ -581,6 +599,7 @@ class DagBag(LoggingMixin):
         un-anchored regexes or gitignore-like glob expressions, depending on
         the ``DAG_IGNORE_FILE_SYNTAX`` configuration parameter.
         """
+        _warn_if_include_examples_passed(include_examples)
         self.log.info("Filling up the DagBag from %s", dag_folder)
         dag_folder = dag_folder or self.dag_folder
         # Used to store stats around DagBag processing

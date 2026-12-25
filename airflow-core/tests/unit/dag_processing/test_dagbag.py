@@ -47,6 +47,7 @@ from airflow.dag_processing.processor import DagFileParsingResult
 from airflow.exceptions import (
     AirflowClusterPolicyError,
     AirflowDagDuplicatedIdException,
+    RemovedInAirflow4Warning,
     UnknownExecutorException,
 )
 from airflow.executors.executor_loader import ExecutorLoader
@@ -1958,3 +1959,42 @@ class TestCoordinatorParsedFiles:
 
         assert dagbag.dags == {}
         assert dagbag.import_errors == {"dags.native": message}
+
+
+class TestDagBagIncludeExamples:
+    @pytest.mark.parametrize("include_examples", [True, False])
+    def test_constructor_accepts_include_examples(self, tmp_path, include_examples):
+        with pytest.warns(RemovedInAirflow4Warning, match="include_examples"):
+            dagbag = DagBag(
+                dag_folder=tmp_path,
+                include_examples=include_examples,
+                collect_dags=False,
+            )
+        assert dagbag.dags == {}
+
+    def test_constructor_omitting_include_examples_does_not_warn(self, tmp_path):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RemovedInAirflow4Warning)
+            DagBag(dag_folder=tmp_path, collect_dags=False)
+
+    def test_include_examples_true_does_not_load_example_dags(self, tmp_path):
+        with pytest.warns(RemovedInAirflow4Warning, match="include_examples"):
+            dagbag = DagBag(dag_folder=tmp_path, include_examples=True)
+        assert dagbag.dags == {}
+        assert dagbag.import_errors == {}
+
+    def test_collect_dags_accepts_include_examples(self, tmp_path):
+        dagbag = DagBag(dag_folder=tmp_path, collect_dags=False)
+        with pytest.warns(RemovedInAirflow4Warning, match="include_examples"):
+            dagbag.collect_dags(dag_folder=tmp_path, include_examples=False)
+        assert dagbag.dags == {}
+
+    def test_bundle_dagbag_accepts_include_examples(self, tmp_path):
+        with pytest.warns(RemovedInAirflow4Warning, match="include_examples"):
+            dagbag = BundleDagBag(
+                dag_folder=tmp_path,
+                bundle_path=tmp_path,
+                include_examples=False,
+                collect_dags=False,
+            )
+        assert dagbag.dags == {}
