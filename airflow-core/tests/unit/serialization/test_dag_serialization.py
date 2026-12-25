@@ -3069,16 +3069,22 @@ class TestStringifiedDAGs:
             ):
                 BaseSerialization.deserialize(encoded)
 
-    @pytest.mark.parametrize("exc_type", [KeyError, AttributeError])
-    def test_base_exc_serialize_deserialize_round_trip(self, exc_type):
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            KeyError("boom"),
+            AttributeError("boom"),
+            KeyError("a", "b"),
+            KeyError(),
+        ],
+    )
+    def test_base_exc_serialize_deserialize_round_trip(self, exc):
         """Pins the allow-list to the encode branch, by going through ``serialize`` rather than
         hand-building the node: if that branch ever accepts another builtin, this fails."""
-        result = BaseSerialization.deserialize(BaseSerialization.serialize(exc_type("boom")))
+        result = BaseSerialization.deserialize(BaseSerialization.serialize(exc))
 
-        assert isinstance(result, exc_type)
-        # The encode branch stores ``[var.args]``, so the args arrive nested. Pre-existing shape,
-        # asserted as it is rather than as it ought to be.
-        assert result.args == (("boom",),)
+        assert isinstance(result, type(exc))
+        assert result.args == exc.args
 
 
 def test_kubernetes_optional():
