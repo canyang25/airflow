@@ -243,6 +243,30 @@ class DBDagBag:
 
         if not (serdag := SerializedDagModel.get(dag_id, session=session)):
             return None
+
+        # The latest-row query stays so a newly written version is picked up. When that
+        # version is already cached with the same hash, reuse the deserialized Dag.
+        with self._lock:
+            cached = self._dags.get(serdag.dag_version_id)
+            if cached is not None:
+                if cached.dag_hash == serdag.dag_hash:
+                    self._dags[serdag.dag_version_id] = cached._replace(last_validated=time.monotonic())
+                else:
+                    # A serialized Dag can be updated in place without changing its version ID.
+                    self._dags.pop(serdag.dag_version_id, None)
+                    cached = None
+
+        if cached is not None:
+            self._on_cache_hit()
+            return cached.dag
+
+        # Another thread may have cached this version while we queried the latest row.
+        with self._lock:
+            cached = self._dags.get(serdag.dag_version_id)
+            if cached is not None and cached.dag_hash == serdag.dag_hash:
+                self._on_cache_hit()
+                return cached.dag
+        self._on_cache_miss()
         return self._read_dag(serdag)
 
 

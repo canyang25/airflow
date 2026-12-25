@@ -724,9 +724,10 @@ this in the ``[api]`` section:
     dag_cache_size = 64    ; max cached versions (0 = no size limit)
     dag_cache_ttl = 3600   ; seconds before a cached entry expires (0 = no TTL)
 
-``dag_cache_size`` is the only hard ceiling on memory. An entry's TTL is refreshed only when the entry is
-checked against the database after ``[core] min_serialized_dag_update_interval``, not on every request.
-With a shorter TTL, even frequently requested entries can expire and reload between checks. Setting both
+``dag_cache_size`` is the only hard ceiling on memory. Lookups by Dag ID refresh an entry's TTL on every
+request, because they always check the latest serialized row. Version-specific lookups refresh the TTL
+only after ``[core] min_serialized_dag_update_interval``. If the TTL is shorter than that interval,
+frequently requested versions can still expire and reload between version-specific checks. Setting both
 options to 0 disables eviction, so the API server retains every deserialized Dag it loads until restart,
 matching the behavior before 3.2.2.
 
